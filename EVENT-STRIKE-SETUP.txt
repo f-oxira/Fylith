@@ -1,0 +1,30 @@
+v28.24: Optional private strike appeals, notes and expiry reminders are documented in V28.24-SETUP.txt. Original strike and removal history is preserved.
+
+V28.21 — EVENTS AND STAFF STRIKES
+
+BEFORE UPDATING
+Stop the running bot and securely back up its .env and entire DATA_DIR (including its database and transcripts). Copy the new source over the existing bot without replacing .env or data. Only run one bot instance. This release contains no production database or token. See BACKUP.txt.
+
+EVENTS
+- /event create title:<title> description:<description> prize:<prize> date_time:<YYYY-MM-DD HH:MM>
+  Time is UTC. Creates and posts an event in the current channel. Past start times make the event active; future start times show upcoming. Events are ended manually, not automatically at their start time.
+- /event announce event_id:<number> [channel:<channel>] posts another event embed. All confirmed posts are kept in sync with registration and ending.
+- /event list [page:<number>] lists active/upcoming events. /event players event_id:<number> [page:<number>] privately lists all participants for managers.
+- /event end event_id:<number> [winner:<member>] closes registration and disables the buttons. A chosen winner is displayed on event posts and announced in the original event channel; the bot does not draw a winner or require them to have registered.
+- JOIN EVENT and Leave Event buttons persist across restarts; duplicate joins are prevented. Updates may be delayed if Discord denies edits or is unavailable, and are retried. The bot needs View Channel, Send Messages, Embed Links and Read Message History in event channels. Managers, Discord administrators and the server owner can manage events. The list is public; participant lists are private to managers.
+- If a post's send response is uncertain, it is not blindly sent again. Run /event announce in the same channel to look for it. Only after inspecting the channel and verifying it is absent may a manager use confirm_absent:true; an incorrect confirmation risks a duplicate. Missing Read Message History prevents recovery.
+
+STAFF STRIKES
+- Set an accessible log channel first: /strikes config log_channel:<channel>. The bot needs View Channel, Send Messages, Embed Links and Read Message History there. The command cannot issue strikes without an accessible log channel.
+- Issue: /strike user:<member> amount:<number> reason:<reason> [endsin:<duration>]. Examples: 1d, 2w, 12h or never. Omitting endsin uses the configured default.
+- /strikelist [page:<number>] lists active strike records; /strikes info user:<user> [page:<number>] privately shows issued history, including expired and removed records. A former member can be selected for history if Discord can resolve their user.
+- /strikes remove user:<member> case_id:<number> [reason:<reason>] [amount:<number>] removes points from a specific active record. Omitting amount removes all remaining points from that case. A partial removal leaves the remaining points active. The original issued amount and all removal actions remain recorded.
+- /strikes config sets maximum, default_expiry, dm_enabled, announcement_channel, log_channel, auto_expiry, and extra authorised roles. Configure a role by supplying both role and role_action; repeat to add/remove additional roles. clear_announcement:true disables the optional announcement channel. Existing Manager+ or Discord administrators/owner configure the system; extra strike-manager roles can issue and view, while extra removal roles can remove and view.
+- Defaults: maximum 5, expiry 30 days, DMs on and automatic expiry on. 'never' gives no expiry. With automatic expiry disabled, a record remains active after its scheduled expiry until removed or automatic expiry is re-enabled. Expiry runs after restart as well.
+- Strike targets must have a configured staff/High Staff/Manager role. No self-strikes, bot targets or striking the server owner. Except for the owner, the issuer/remover must have a higher Discord top role than the target; equal or higher targets are refused. Operator status alone does not grant event or strike permissions.
+- A strike posts its full reason in the command channel, the configured announcement channel if different, and the log channel. These channels may be public by your choice: use appropriate channels. DMs are best effort; failure does not roll back a strike.
+- Reaching the maximum records an escalation and notifies configured manager roles and the server owner in the strike log channel. Discord role-mention restrictions and notification settings still apply. No roles are automatically removed.
+- Issuance, removal, expiry and threshold events are permanently recorded in SQLite. Log delivery is retried when definitely rejected. If a send result is uncertain, the bot searches for the existing marked record instead of blindly duplicating it. /strikes config shows unconfirmed record IDs. If a log is truly missing, inspect its original channel and use /strikes config resolve_log_id:<id> confirm_log_missing:true; a wrong confirmation can duplicate a log. Changing the log channel moves pending records, but does not silently move uncertain ones.
+
+TESTING
+468 offline test executions passed, including new event/strike tests and existing regressions. A disposable copy of the uploaded database was migrated twice: the existing rows in 43 tables matched the v28.20 baseline and SQLite integrity_check was OK. No live Discord, production database or load testing was performed. Discord outages, permissions and rate limits can delay or prevent notifications; the SQLite history remains the record.

@@ -1,0 +1,1267 @@
+"""Private staff applications: panel, forms, review, decisions, and role reconciliation."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from core import applications as apps
+from core.config_store import load_config
+from core.database import now_epoch
+from core.interaction_errors import SafeModal, SafeView
+from core.management_checks import _without_everyone, can_read_history
+from core.checks import manager_plus_roles, member_has_any_role
+from cogs.tickets import sensitive_manager
+
+log = logging.getLogger('bot.applications')
+
+MAX_DISCORD_TEXT = 4000
+MAX_MODAL_INPUTS = 5
+
+
+def _chunks(items, size):
+    for i in range(0, len(items), size):
+        yield items[i:i + size]
+
+
+def _trim(text, limit):
+    text = str(text or '')
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)] + '…'
+
+
+def _role_mentions(role_ids):
+    ids = [str(r) for r in (role_ids or []) if str(r).isdigit()]
+    return ', '.join(f'<@&{rid}>' for rid in ids) if ids else 'none'
+
+
+def _channel_text(channel_id):
+    return f'<#{channel_id}>' if channel_id else 'not set'
+
+
+def _question_style(style):
+    return discord.TextStyle.short if str(style) == 'short' else discord.TextStyle.paragraph
+
+
+async def is_manager(interaction, db):
+    if not interaction.guild or not isinstance(interaction.user, discord.Member):
+        return False
+    return sensitive_manager(interaction.user, await load_config(db, str(interaction.guild.id)))
+
+
+def is_reviewer_member(member: discord.Member, settings: dict) -> bool:
+    if member.guild_permissions.administrator:
+        return True
+    reviewer_ids = {str(r) for r in (settings.get('reviewer_role_ids') or [])}
+    return bool(reviewer_ids) and member_has_any_role(member, reviewer_ids)
+
+
+async def can_review(interaction, db):
+    if not interaction.guild or not isinstance(interaction.user, discord.Member):
+        return False
+    settings = await apps.ensure_settings(db, interaction.guild.id)
+    # Managers/admins can review as a safety fallback; configured reviewers are the normal path.
+    return is_reviewer_member(interaction.user, settings) or sensitive_manager(interaction.user, await load_config(db, str(interaction.guild.id)))
+
+
+async def safe_review_channel(guild: discord.Guild, channel, cfg, settings: dict) -> bool:
+    """Review channel must be private to configured reviewers/managers (admins bypass Discord)."""
+    if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild.id or guild.me is None:
+        return False
+    if channel.permissions_for(guild.default_role).view_channel:
+        return False
+    mine = channel.permissions_for(guild.me)
+    if not all(getattr(mine, p, False) for p in ('view_channel', 'send_messages', 'embed_links', 'read_message_history')):
+        return False
+    if not guild.chunked:
+        try:
+            await guild.chunk(cache=True)
+        except (discord.HTTPException, discord.ClientException, asyncio.TimeoutError):
+            return False
+    if not guild.chunked:
+        return False
+    cfg = _without_everyone(guild, cfg)
+    roles = cfg.get('roles', {})
+    lower = set(roles.get('staff_team_role_ids', []) + roles.get('high_staff_role_ids', [])) - set(roles.get('manager_role_ids', []))
+    managers = {str(r.id) for r in manager_plus_roles(guild, cfg)} - lower
+    reviewers = {str(r) for r in (settings.get('reviewer_role_ids') or [])}
+    allowed = managers | reviewers
+    # Require at least one explicit allowed role; otherwise "private" is meaningless.
+    if not allowed:
+        return False
+    for role in guild.roles:
+        if role.id == guild.default_role.id or str(role.id) in allowed or role.permissions.administrator:
+            continue
+        if channel.permissions_for(role).view_channel:
+            return False
+    for member in guild.members:
+        if member.id in (guild.owner_id, guild.me.id) or member.guild_permissions.administrator:
+            continue
+        if member_has_any_role(member, allowed):
+            continue
+        if channel.permissions_for(member).view_channel:
+            return False
+    return True
+
+
+def question_answers_text(application: dict, *, include_info_history=True):
+    questions = application.get('questions') or []
+    answers = application.get('answers') or {}
+    lines = []
+    for idx, q in enumerate(questions, start=1):
+        ans = str(answers.get(str(q.get('id')), '') or '').strip() or '(no answer)'
+        lines.append((f"Q{idx}: {q.get('label', 'Question')}", ans))
+    if include_info_history:
+        history = answers.get('_information') or []
+        if isinstance(history, list) and history:
+            for i, item in enumerate(history[-5:], start=1):
+                if isinstance(item, dict):
+                    lines.append((f"Info request {i}", str(item.get('request', ''))[:1000]))
+                    lines.append((f"Applicant response {i}", str(item.get('response', ''))[:1000]))
+    return lines
+
+
+def application_embed(application: dict, *, guild: discord.Guild | None = None):
+    status = application.get('status', 'unknown')
+    colors = {
+        'draft': 0x95a5a6,
+        'pending': 0xf1c40f,
+        'information_requested': 0x3498db,
+        'accepted': 0x2ecc71,
+        'denied': 0xe74c3c,
+    }
+    embed = discord.Embed(
+        title=f"Staff application #{application['id']}",
+        description=f"Status: **{status.replace('_', ' ')}**",
+        color=colors.get(status, 0x5865f2),
+    )
+    user_id = application.get('user_id')
+    embed.add_field(name='Applicant', value=f"<@{user_id}> (`{user_id}`)", inline=True)
+    if application.get('submitted_at'):
+        embed.add_field(name='Submitted', value=f"<t:{int(application['submitted_at'])}:F>", inline=True)
+    if application.get('reviewer_id'):
+        embed.add_field(name='Reviewer', value=f"<@{application['reviewer_id']}> (`{application['reviewer_id']}`)", inline=True)
+    if application.get('decision_reason'):
+        embed.add_field(name='Decision reason', value=_trim(application['decision_reason'], 1024), inline=False)
+    if application.get('information_request'):
+        embed.add_field(name='Information requested', value=_trim(application['information_request'], 1024), inline=False)
+    # answers
+    for name, value in question_answers_text(application):
+        # embed field limits: name 256, value 1024, 25 fields total
+        if len(embed.fields) >= 24:
+            embed.add_field(name='More', value='Additional answers omitted from embed; use /applications view.', inline=False)
+            break
+        embed.add_field(name=_trim(name, 256), value=_trim(value, 1024) or '(empty)', inline=False)
+    embed.set_footer(text=f"Application #{application['id']} · private reviewer content")
+    return embed
+
+
+def panel_embed(guild_name: str, instructions: str):
+    desc = instructions.strip() or 'Click **Apply** to start a staff application. Your answers are reviewed privately by authorised staff.'
+    embed = discord.Embed(title='Staff applications', description=_trim(desc, 4000), color=0x5865f2)
+    embed.set_footer(text=guild_name)
+    return embed
+
+
+def _next_step_index(application: dict) -> int:
+    questions = application.get('questions') or []
+    answers = application.get('answers') or {}
+    chunks = list(_chunks(questions, MAX_MODAL_INPUTS))
+    for idx, chunk in enumerate(chunks):
+        for q in chunk:
+            if str(q.get('id')) not in answers:
+                return idx
+    return max(0, len(chunks) - 1)
+
+
+def _step_count(application: dict) -> int:
+    questions = application.get('questions') or []
+    return max(1, (len(questions) + MAX_MODAL_INPUTS - 1) // MAX_MODAL_INPUTS)
+
+
+class ApplicationStepModal(SafeModal):
+    def __init__(self, bot, guild_id: int, application_id: int, user_id: int, step_index: int):
+        super().__init__(title='Staff application')
+        self.bot = bot
+        self.guild_id = int(guild_id)
+        self.application_id = int(application_id)
+        self.user_id = int(user_id)
+        self.step_index = int(step_index)
+        self.inputs: list[tuple[str, discord.ui.TextInput]] = []
+
+    async def _load(self):
+        app = await apps.get_draft(self.bot.db, self.guild_id, self.application_id, self.user_id)
+        if not app:
+            return None
+        chunks = list(_chunks(app.get('questions') or [], MAX_MODAL_INPUTS))
+        total = max(1, len(chunks))
+        self.title = _trim(f'Staff application ({self.step_index + 1}/{total})', 45)
+        if self.step_index < 0 or self.step_index >= total:
+            return app
+        answers = app.get('answers') or {}
+        for q in chunks[self.step_index]:
+            qid = str(q['id'])
+            default = str(answers.get(qid, ''))
+            ti = discord.ui.TextInput(
+                label=_trim(q.get('label', 'Question'), 45),
+                style=_question_style(q.get('style')),
+                required=bool(q.get('required', True)),
+                max_length=min(int(q.get('max_length', 1000) or 1000), MAX_ANSWER),
+                default=default[:MAX_ANSWER] if default else None,
+            )
+            self.inputs.append((qid, ti))
+            self.add_item(ti)
+        return app
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if interaction.user.id != self.user_id:
+            return await interaction.response.send_message('This application form belongs to someone else.', ephemeral=True)
+        app = await apps.get_draft(self.bot.db, self.guild_id, self.application_id, self.user_id)
+        if not app:
+            return await interaction.response.send_message('This application draft is no longer available. If you need to apply, use the Apply button again.', ephemeral=True)
+        answers = {qid: str(inp.value or '') for qid, inp in self.inputs}
+        try:
+            ok = await apps.save_answers(self.bot.db, self.guild_id, self.application_id, self.user_id, answers)
+        except ValueError as e:
+            return await interaction.response.send_message(str(e), ephemeral=True)
+        if not ok:
+            return await interaction.response.send_message('This application draft could not be updated. Please use the Apply button again.', ephemeral=True)
+        # reload for next step
+        app = await apps.get_draft(self.bot.db, self.guild_id, self.application_id, self.user_id)
+        if not app:
+            return await interaction.response.send_message('This application draft is no longer available.', ephemeral=True)
+        chunks = list(_chunks(app.get('questions') or [], MAX_MODAL_INPUTS))
+        total = max(1, len(chunks))
+        next_idx = self.step_index + 1
+        if next_idx < total:
+            view = ApplicationContinueView(self.bot, self.guild_id, self.application_id, self.user_id, next_idx, total)
+            return await interaction.response.send_message(f'Step {self.step_index + 1}/{total} saved. Continue to the next step.', view=view, ephemeral=True)
+        # final step: submit
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.followup.send('Application service is unavailable.', ephemeral=True)
+        msg = await service.submit_draft(interaction, app)
+        await interaction.followup.send(msg, ephemeral=True)
+
+
+class ApplicationContinueView(SafeView):
+    def __init__(self, bot, guild_id: int, application_id: int, user_id: int, step_index: int, total_steps: int):
+        super().__init__(timeout=900)
+        self.bot = bot
+        self.guild_id = int(guild_id)
+        self.application_id = int(application_id)
+        self.user_id = int(user_id)
+        self.step_index = int(step_index)
+        self.total_steps = int(total_steps)
+        label = f'Continue application ({step_index + 1}/{total_steps})'
+        self.button = discord.ui.Button(label=_trim(label, 80), style=discord.ButtonStyle.primary)
+        self.button.callback = self._open
+        self.add_item(self.button)
+
+    async def _open(self, interaction: discord.Interaction):
+        if interaction.user.id != self.user_id:
+            return await interaction.response.send_message('This application belongs to someone else.', ephemeral=True)
+        app = await apps.get_draft(self.bot.db, self.guild_id, self.application_id, self.user_id)
+        if not app:
+            return await interaction.response.send_message('This application draft is no longer available. Use the Apply button again.', ephemeral=True)
+        modal = ApplicationStepModal(self.bot, self.guild_id, self.application_id, self.user_id, self.step_index)
+        loaded = await modal._load()
+        if not loaded:
+            return await interaction.response.send_message('This application draft is no longer available. Use the Apply button again.', ephemeral=True)
+        await interaction.response.send_modal(modal)
+
+
+class ApplicationApplyView(SafeView):
+    def __init__(self, bot, guild_id: int):
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.guild_id = int(guild_id)
+        btn = discord.ui.Button(label='Apply', style=discord.ButtonStyle.success, custom_id=f'staff-app:apply:{guild_id}')
+        btn.callback = self._apply
+        self.add_item(btn)
+
+    async def _apply(self, interaction: discord.Interaction):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message('Applications can only be used in a server.', ephemeral=True)
+        if interaction.guild.id != self.guild_id:
+            return await interaction.response.send_message('This panel is not for this server.', ephemeral=True)
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.response.send_message('Application service is unavailable.', ephemeral=True)
+        await service.start_or_resume(interaction)
+
+
+class ApplicationInfoRequestModal(SafeModal):
+    def __init__(self, bot, guild_id: int, application_id: int):
+        super().__init__(title=_trim(f'Request info · app #{application_id}', 45))
+        self.bot = bot
+        self.guild_id = int(guild_id)
+        self.application_id = int(application_id)
+        self.note = discord.ui.TextInput(label='Question for applicant', style=discord.TextStyle.paragraph, required=True, max_length=1200)
+        self.add_item(self.note)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.response.send_message('Application service is unavailable.', ephemeral=True)
+        await service.handle_request_info(interaction, self.application_id, str(self.note.value or ''))
+
+
+class ApplicationDecisionModal(SafeModal):
+    def __init__(self, bot, guild_id: int, application_id: int, decision: str):
+        super().__init__(title=_trim(('Accept' if decision == 'accepted' else 'Deny') + f' application #{application_id}', 45))
+        self.bot = bot
+        self.guild_id = int(guild_id)
+        self.application_id = int(application_id)
+        self.decision = decision
+        self.reason = discord.ui.TextInput(label='Decision reason', style=discord.TextStyle.paragraph, required=True, max_length=1200)
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.response.send_message('Application service is unavailable.', ephemeral=True)
+        await service.handle_decision(interaction, self.application_id, self.decision, str(self.reason.value or ''))
+
+
+class ApplicationReviewView(SafeView):
+    def __init__(self, bot, guild_id: int, application_id: int):
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.guild_id = int(guild_id)
+        self.application_id = int(application_id)
+        for label, style, action in (
+            ('Accept', discord.ButtonStyle.success, 'accept'),
+            ('Deny', discord.ButtonStyle.danger, 'deny'),
+            ('Request info', discord.ButtonStyle.secondary, 'info'),
+        ):
+            btn = discord.ui.Button(label=label, style=style, custom_id=f'staff-app:review:{guild_id}:{application_id}:{action}')
+            btn.callback = self._make_callback(action)
+            self.add_item(btn)
+
+    def _make_callback(self, action: str):
+        async def callback(interaction: discord.Interaction):
+            service = self.bot.get_cog('Applications')
+            if service is None:
+                return await interaction.response.send_message('Application service is unavailable.', ephemeral=True)
+            if action == 'info':
+                if not await service._can_review_interaction(interaction, self.application_id):
+                    return await interaction.response.send_message('Only authorised reviewers can use this control.', ephemeral=True)
+                return await interaction.response.send_modal(ApplicationInfoRequestModal(self.bot, self.guild_id, self.application_id))
+            decision = 'accepted' if action == 'accept' else 'denied'
+            if not await service._can_review_interaction(interaction, self.application_id):
+                return await interaction.response.send_message('Only authorised reviewers can use this control.', ephemeral=True)
+            return await interaction.response.send_modal(ApplicationDecisionModal(self.bot, self.guild_id, self.application_id, decision))
+        return callback
+
+
+class ApplicantInfoResponseModal(SafeModal):
+    def __init__(self, bot, guild_id: int, application_id: int):
+        super().__init__(title=_trim(f'Application response #{application_id}', 45))
+        self.bot = bot
+        self.guild_id = int(guild_id)
+        self.application_id = int(application_id)
+        self.response = discord.ui.TextInput(label='Your response', style=discord.TextStyle.paragraph, required=True, max_length=4000)
+        self.add_item(self.response)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.response.send_message('Application service is unavailable.', ephemeral=True)
+        await service.handle_info_response(interaction, self.application_id, str(self.response.value or ''))
+
+
+class ApplicantInfoResponseView(SafeView):
+    def __init__(self, bot, guild_id: int, application_id: int, user_id: int):
+        super().__init__(timeout=900)
+        self.bot = bot
+        self.guild_id = int(guild_id)
+        self.application_id = int(application_id)
+        self.user_id = int(user_id)
+        btn = discord.ui.Button(label='Respond to request', style=discord.ButtonStyle.primary)
+        btn.callback = self._open
+        self.add_item(btn)
+
+    async def _open(self, interaction: discord.Interaction):
+        if interaction.user.id != self.user_id:
+            return await interaction.response.send_message('This application belongs to someone else.', ephemeral=True)
+        app = await apps.get_application(self.bot.db, self.guild_id, self.application_id)
+        if not app or app.get('user_id') != str(self.user_id) or app.get('status') != 'information_requested':
+            return await interaction.response.send_message('This application is not waiting for your response.', ephemeral=True)
+        await interaction.response.send_modal(ApplicantInfoResponseModal(self.bot, self.guild_id, self.application_id))
+
+
+class Applications(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.db = bot.db
+        self._role_task: asyncio.Task | None = None
+
+    async def _respond(self, interaction: discord.Interaction, message: str, **kwargs):
+        kwargs.setdefault('ephemeral', True)
+        if interaction.response.is_done():
+            return await interaction.followup.send(message, **kwargs)
+        return await interaction.response.send_message(message, **kwargs)
+
+    async def cog_load(self):
+        # Register persistent views for configured panels and pending review messages.
+        settings_rows = await self.db.fetchall('SELECT guild_id, panel_message_id FROM staff_app_settings WHERE panel_message_id IS NOT NULL')
+        for row in settings_rows:
+            try:
+                self.bot.add_view(ApplicationApplyView(self.bot, int(row['guild_id'])))
+            except Exception:
+                log.exception('Failed to register application panel view for guild %s', row['guild_id'])
+        pending = await self.db.fetchall("SELECT guild_id,id,review_message_id FROM staff_applications WHERE status='pending' AND review_message_id IS NOT NULL")
+        for row in pending:
+            try:
+                self.bot.add_view(ApplicationReviewView(self.bot, int(row['guild_id']), int(row['id'])), message_id=int(row['review_message_id']))
+            except Exception:
+                log.exception('Failed to register application review view for application %s', row['id'])
+        self._role_task = asyncio.create_task(self._role_worker())
+
+    async def cog_unload(self):
+        if self._role_task:
+            self._role_task.cancel()
+            try:
+                await self._role_task
+            except asyncio.CancelledError:
+                pass
+
+    # ---------------------------- helpers ----------------------------
+
+    async def _safe_review_channel(self, guild: discord.Guild, settings: dict):
+        channel_id = settings.get('review_channel_id')
+        if not channel_id:
+            return None, 'Review channel is not configured.'
+        channel = guild.get_channel(int(channel_id))
+        if channel is None:
+            try:
+                channel = await guild.fetch_channel(int(channel_id))
+            except Exception:
+                channel = None
+        cfg = await load_config(self.db, str(guild.id))
+        if not await safe_review_channel(guild, channel, cfg, settings):
+            return None, 'The configured review channel is not verifiably private to authorised reviewers/managers, or the bot lacks access.'
+        return channel, None
+
+    async def _archive_channel(self, guild: discord.Guild, channel_id):
+        if not channel_id:
+            return None, 'Archive channel is not configured.'
+        channel = guild.get_channel(int(channel_id))
+        if channel is None:
+            try:
+                channel = await guild.fetch_channel(int(channel_id))
+            except Exception:
+                channel = None
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild.id:
+            return None, 'Archive channel was not found.'
+        perms = channel.permissions_for(guild.me) if guild.me else None
+        if not perms or not (perms.view_channel and perms.send_messages and perms.embed_links):
+            return None, 'Bot lacks access to the archive channel.'
+        return channel, None
+
+    async def _dm_user(self, user_id: int, *, embed: discord.Embed = None, content: str = None):
+        try:
+            user = self.bot.get_user(int(user_id)) or await self.bot.fetch_user(int(user_id))
+            await user.send(content=content, embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            return 'sent'
+        except discord.Forbidden:
+            return 'failed'
+        except Exception:
+            return 'failed'
+
+    def _config_issues(self, guild: discord.Guild, settings: dict) -> list[str]:
+        issues = []
+        panel_channel_id = settings.get('panel_channel_id')
+        review_channel_id = settings.get('review_channel_id')
+        accepted_channel_id = settings.get('accepted_channel_id')
+        denied_channel_id = settings.get('denied_channel_id')
+        if not panel_channel_id:
+            issues.append('Panel channel is not configured.')
+        else:
+            ch = guild.get_channel(int(panel_channel_id))
+            if not isinstance(ch, discord.TextChannel):
+                issues.append('Panel channel is missing or not a text channel.')
+            elif guild.me:
+                p = ch.permissions_for(guild.me)
+                for perm in ('view_channel', 'send_messages', 'embed_links'):
+                    if not getattr(p, perm, False):
+                        issues.append(f'Bot is missing {perm} in the panel channel.')
+        # review channel checked more strictly async; here we only do basic checks
+        if not review_channel_id:
+            issues.append('Review channel is not configured.')
+        if not settings.get('reviewer_role_ids'):
+            issues.append('No reviewer roles are configured (managers/admins can still review, but explicit reviewer roles are recommended).')
+        for label, cid in (('Accepted archive channel', accepted_channel_id), ('Denied archive channel', denied_channel_id)):
+            if cid:
+                ch = guild.get_channel(int(cid))
+                if not isinstance(ch, discord.TextChannel):
+                    issues.append(f'{label} is missing or not a text channel.')
+                elif guild.me:
+                    p = ch.permissions_for(guild.me)
+                    for perm in ('view_channel', 'send_messages', 'embed_links'):
+                        if not getattr(p, perm, False):
+                            issues.append(f'Bot is missing {perm} in {label.lower()}.')
+        for rid in settings.get('accepted_role_ids') or []:
+            role = guild.get_role(int(rid))
+            if role is None:
+                issues.append(f'Configured acceptance role `{rid}` no longer exists.')
+            elif guild.me and role >= guild.me.top_role:
+                issues.append(f'Bot role hierarchy is too low to assign {role.name}.')
+            elif role.managed:
+                issues.append(f'Acceptance role {role.name} is managed and cannot be assigned by the bot.')
+        return issues
+
+    # ---------------------------- panel / apply ----------------------------
+
+    async def post_panel(self, guild: discord.Guild, channel: discord.TextChannel, actor_id: int):
+        settings = await apps.ensure_settings(self.db, guild.id)
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild.id:
+            return False, 'Choose a text channel in this server.'
+        perms = channel.permissions_for(guild.me) if guild.me else None
+        if not perms or not (perms.view_channel and perms.send_messages and perms.embed_links):
+            return False, 'I need View Channel, Send Messages, and Embed Links in that panel channel.'
+        embed = panel_embed(guild.name, settings.get('instructions') or '')
+        view = ApplicationApplyView(self.bot, guild.id)
+        # delete old panel message if it was in a different channel or exists
+        old_id = settings.get('panel_message_id')
+        old_channel_id = settings.get('panel_channel_id')
+        if old_id and old_channel_id:
+            try:
+                old_channel = guild.get_channel(int(old_channel_id)) or await guild.fetch_channel(int(old_channel_id))
+                if isinstance(old_channel, discord.TextChannel):
+                    old_msg = await old_channel.fetch_message(int(old_id))
+                    await old_msg.delete()
+            except Exception:
+                # best-effort cleanup; stale message is not fatal
+                pass
+        msg = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+        await apps.set_settings(self.db, guild.id, panel_channel_id=str(channel.id), panel_message_id=str(msg.id))
+        self.bot.add_view(ApplicationApplyView(self.bot, guild.id))
+        return True, f'Application panel posted in {channel.mention}.'
+
+    async def start_or_resume(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        member = interaction.user
+        assert guild and isinstance(member, discord.Member)
+        settings = await apps.ensure_settings(self.db, guild.id)
+        if not settings.get('enabled'):
+            return await interaction.response.send_message('Staff applications are currently closed.', ephemeral=True)
+        # check config basics
+        if not (await apps.list_questions(self.db, guild.id, active_only=True)):
+            return await interaction.response.send_message('Applications are not available right now (no questions are configured). Please contact a manager.', ephemeral=True)
+
+        existing = await apps.active_application_for_user(self.db, guild.id, member.id)
+        if existing:
+            status = existing.get('status')
+            if status == 'pending':
+                return await interaction.response.send_message(f"Your application #{existing['id']} is already pending review.", ephemeral=True)
+            if status == 'information_requested':
+                view = ApplicantInfoResponseView(self.bot, guild.id, int(existing['id']), member.id)
+                req = _trim(existing.get('information_request') or 'A reviewer requested more information.', 1500)
+                return await interaction.response.send_message(f"Application #{existing['id']} needs more information:\n\n{req}", view=view, ephemeral=True)
+            if status == 'draft':
+                app = existing
+                # resume draft
+                step = _next_step_index(app)
+                total = _step_count(app)
+                view = ApplicationContinueView(self.bot, guild.id, int(app['id']), member.id, step, total)
+                return await interaction.response.send_message(f'Resume your draft application #{app["id"]} (step {step + 1}/{total}).', view=view, ephemeral=True)
+
+        aid, reason = await apps.create_draft(self.db, guild.id, member.id)
+        if not aid:
+            return await interaction.response.send_message(reason, ephemeral=True)
+        app = await apps.get_draft(self.db, guild.id, aid, member.id)
+        if not app:
+            return await interaction.response.send_message('Could not start an application draft. Please try again.', ephemeral=True)
+        total = _step_count(app)
+        view = ApplicationContinueView(self.bot, guild.id, int(app['id']), member.id, 0, total)
+        instructions = (settings.get('instructions') or '').strip()
+        prefix = (instructions + '\n\n') if instructions else ''
+        await interaction.response.send_message(
+            prefix + f"Application draft #{app['id']} created. Complete {total} step(s). Your answers are only shared with authorised reviewers.",
+            view=view,
+            ephemeral=True,
+        )
+
+    async def submit_draft(self, interaction: discord.Interaction, draft: dict):
+        guild = interaction.guild
+        member = interaction.user
+        if not guild or not isinstance(member, discord.Member):
+            return 'Applications can only be submitted in a server.'
+        settings = await apps.ensure_settings(self.db, guild.id)
+        if not settings.get('enabled'):
+            return 'Applications are currently closed.'
+        # submit in DB first
+        ok, reason = await apps.submit(self.db, guild.id, draft['id'], member.id)
+        if not ok:
+            return reason
+        app = await apps.get_application(self.db, guild.id, draft['id'])
+        if not app:
+            return 'Application was submitted but could not be loaded.'
+        # post review message
+        review_channel, review_err = await self._safe_review_channel(guild, settings)
+        review_msg = None
+        if review_channel is not None:
+            embed = application_embed(app, guild=guild)
+            embed.add_field(name='Review', value='Only authorised reviewers may use these controls.', inline=False)
+            view = ApplicationReviewView(self.bot, guild.id, int(app['id']))
+            try:
+                review_msg = await review_channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+                await apps.set_review_message(self.db, guild.id, app['id'], review_channel.id, review_msg.id)
+                self.bot.add_view(view, message_id=review_msg.id)
+            except Exception:
+                log.exception('Failed to post application review message for app %s', app['id'])
+                review_err = 'The application was saved but the review message could not be posted. A manager should check the review channel and bot permissions.'
+        else:
+            review_err = review_err or 'Review channel is not configured.'
+
+        # DM applicant confirmation (best-effort)
+        dm_state = await self._dm_user(member.id, embed=discord.Embed(
+            title=f'Application #{app["id"]} submitted',
+            description=f'Your staff application in **{guild.name}** was submitted and is pending review.\n\nYou will be notified when a decision is made (if your DMs are open).',
+            color=0x5865f2,
+        ))
+        await apps.set_dm_state(self.db, guild.id, app['id'], 'applicant_dm_state', dm_state)
+
+        # if review posting failed, leave a visible note in response
+        if review_msg is None:
+            # Mark for manager attention via log channel? Avoid leaking answers. Just log server-side.
+            log.warning('Application %s submitted in guild %s but review message was not posted: %s', app['id'], guild.id, review_err)
+            return f"Application #{app['id']} submitted. Managers have not been notified automatically because the review channel is not available ({review_err})."
+        return f"Application #{app['id']} submitted. It is now pending private review."
+
+    async def _can_review_interaction(self, interaction: discord.Interaction, application_id: int) -> bool:
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            return False
+        settings = await apps.ensure_settings(self.db, interaction.guild.id)
+        if not (is_reviewer_member(interaction.user, settings) or sensitive_manager(interaction.user, await load_config(self.db, str(interaction.guild.id)))):
+            return False
+        app = await apps.get_application(self.db, interaction.guild.id, application_id)
+        if not app:
+            return False
+        # if invoked from a review message button, ensure it's the right message
+        if interaction.message and app.get('review_message_id'):
+            if str(interaction.message.id) != str(app.get('review_message_id')):
+                return False
+        # ensure review channel is still verifiably private
+        channel = interaction.channel
+        cfg = await load_config(self.db, str(interaction.guild.id))
+        if isinstance(channel, discord.TextChannel):
+            if not await safe_review_channel(interaction.guild, channel, cfg, settings):
+                return False
+        else:
+            return False
+        return True
+
+    async def _refresh_review_message(self, guild: discord.Guild, app: dict, *, view: discord.ui.View | None = None):
+        msg_id = app.get('review_message_id')
+        ch_id = app.get('review_channel_id')
+        if not msg_id or not ch_id:
+            return False
+        channel = guild.get_channel(int(ch_id))
+        if channel is None:
+            try:
+                channel = await guild.fetch_channel(int(ch_id))
+            except Exception:
+                return False
+        if not isinstance(channel, discord.TextChannel):
+            return False
+        try:
+            msg = await channel.fetch_message(int(msg_id))
+            embed = application_embed(app, guild=guild)
+            await msg.edit(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+            return True
+        except Exception:
+            return False
+
+    async def _archive_application(self, guild: discord.Guild, app: dict, settings: dict):
+        target_id = settings.get('accepted_channel_id') if app.get('status') == 'accepted' else settings.get('denied_channel_id')
+        if not target_id:
+            return False, 'No archive channel configured.'
+        channel, err = await self._archive_channel(guild, target_id)
+        if channel is None:
+            return False, err
+        # archive should not mention anyone
+        embed = application_embed(app, guild=guild)
+        embed.title = f"Staff application #{app['id']} ({app.get('status')})"
+        try:
+            msg = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            await apps.set_archive_message(self.db, guild.id, app['id'], channel.id, msg.id)
+            return True, None
+        except Exception:
+            return False, 'Failed to post archive message.'
+
+    async def handle_request_info(self, interaction: discord.Interaction, application_id: int, note: str):
+        if not await self._can_review_interaction(interaction, application_id):
+            return await self._respond(interaction, 'Only authorised reviewers can use this control in the verified review channel.')
+        note = (note or '').strip()
+        if not note:
+            return await self._respond(interaction, 'An information request note is required.')
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            changed = await apps.request_information(self.db, interaction.guild.id, application_id, interaction.user.id, note)
+        except ValueError as e:
+            return await self._respond(interaction, str(e))
+        if not changed:
+            return await self._respond(interaction, 'This application is no longer pending.')
+        app = await apps.get_application(self.db, interaction.guild.id, application_id)
+        # update review message
+        await self._refresh_review_message(interaction.guild, app, view=ApplicationReviewView(self.bot, interaction.guild.id, application_id))
+        # DM applicant
+        dm_state = await self._dm_user(int(app['user_id']), embed=discord.Embed(
+            title=f'Application #{app["id"]} — information requested',
+            description=f'A reviewer asked for more information about your application in **{interaction.guild.name}**.\n\n**Request:**\n{_trim(note, 1500)}\n\nReturn to the application panel and click Apply to respond.',
+            color=0x3498db,
+        ))
+        await apps.set_dm_state(self.db, interaction.guild.id, application_id, 'applicant_dm_state', dm_state)
+        await self._respond(interaction, f'Information requested from the applicant. DM status: {dm_state}.')
+
+    async def handle_info_response(self, interaction: discord.Interaction, application_id: int, response: str):
+        guild = interaction.guild
+        if not guild or not isinstance(interaction.user, discord.Member):
+            return await self._respond(interaction, 'Server only.')
+        app = await apps.get_application(self.db, guild.id, application_id)
+        if not app or str(app.get('user_id')) != str(interaction.user.id):
+            return await self._respond(interaction, 'Application not found.')
+        if app.get('status') != 'information_requested':
+            return await self._respond(interaction, 'This application is not waiting for your response.')
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            ok = await apps.answer_information(self.db, guild.id, application_id, interaction.user.id, response)
+        except ValueError as e:
+            return await self._respond(interaction, str(e))
+        if not ok:
+            return await self._respond(interaction, 'Could not save your response.')
+        app = await apps.get_application(self.db, guild.id, application_id)
+        # update review message (still pending) - keep controls
+        await self._refresh_review_message(guild, app, view=ApplicationReviewView(self.bot, guild.id, application_id))
+        # notify review channel with a small note (no answers leaked beyond the existing review message which is already private)
+        settings = await apps.ensure_settings(self.db, guild.id)
+        review_channel, _ = await self._safe_review_channel(guild, settings)
+        if review_channel is not None and app.get('review_message_id'):
+            try:
+                await review_channel.send(f"Application #{application_id} received an information response from <@{interaction.user.id}>. Review the updated message.", allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                pass
+        await self._respond(interaction, f'Your response for application #{application_id} was submitted. It is pending review again.')
+
+    async def handle_decision(self, interaction: discord.Interaction, application_id: int, decision: str, reason: str):
+        if not await self._can_review_interaction(interaction, application_id):
+            return await self._respond(interaction, 'Only authorised reviewers can use this control in the verified review channel.')
+        reason = (reason or '').strip()
+        if not reason:
+            return await self._respond(interaction, 'A decision reason is required.')
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        # atomic DB decision
+        try:
+            changed = await apps.decide(self.db, interaction.guild.id, application_id, interaction.user.id, decision, reason)
+        except ValueError as e:
+            return await self._respond(interaction, str(e))
+        if not changed:
+            return await self._respond(interaction, 'This application is no longer pending (another reviewer may have decided it).')
+
+        app = await apps.get_application(self.db, interaction.guild.id, application_id)
+        settings = await apps.ensure_settings(self.db, interaction.guild.id)
+
+        # update review message (remove controls)
+        await self._refresh_review_message(interaction.guild, app, view=None)
+
+        # archive
+        archived, archive_err = await self._archive_application(interaction.guild, app, settings)
+
+        # DM applicant
+        if decision == 'accepted':
+            dm_text = f'Your staff application #{app["id"]} in **{interaction.guild.name}** was **accepted**.\n\nReason: {_trim(reason, 1500)}'
+        else:
+            dm_text = f'Your staff application #{app["id"]} in **{interaction.guild.name}** was **denied**.\n\nReason: {_trim(reason, 1500)}'
+        dm_state = await self._dm_user(int(app['user_id']), embed=discord.Embed(
+            title=f'Application #{app["id"]} {decision}',
+            description=dm_text,
+            color=0x2ecc71 if decision == 'accepted' else 0xe74c3c,
+        ))
+        await apps.set_dm_state(self.db, interaction.guild.id, application_id, 'decision_dm_state', dm_state)
+
+        role_result = 'no roles configured'
+        if decision == 'accepted':
+            role_result = await self.apply_role_intents_for_application(interaction.guild, int(app['id']))
+            # optional onboarding trigger
+            if settings.get('trigger_onboarding'):
+                await self._maybe_trigger_onboarding(interaction.guild, int(app['user_id']), int(app['id']))
+
+        msg = f"Application #{app['id']} {decision}. DM: {dm_state}. Archive: {'posted' if archived else (archive_err or 'not posted')}."
+        if decision == 'accepted':
+            msg += f' Roles: {role_result}.'
+        await self._respond(interaction, msg)
+
+    async def _maybe_trigger_onboarding(self, guild: discord.Guild, user_id: int, application_id: int):
+        """Best-effort: if onboarding cog is available and member has a configured trigger role, do nothing special here.
+        The acceptance itself can grant roles which may trigger onboarding via the normal role-trigger path.
+        If no roles are configured, this is only a recorded note.
+        """
+        # We intentionally do not invent a separate onboarding trigger mechanism; role assignment
+        # is the canonical trigger. Record the integration event for auditability.
+        try:
+            await self.db.execute("INSERT INTO staff_app_events(guild_id,application_id,actor_id,kind,created_at) VALUES(?,?,?,?,?)",
+                                  (str(guild.id), int(application_id), str(user_id), 'onboarding_trigger_requested', now_epoch()))
+        except Exception:
+            pass
+
+    async def apply_role_intents_for_application(self, guild: discord.Guild, application_id: int) -> str:
+        app = await apps.get_application(self.db, guild.id, application_id)
+        if not app or app.get('status') != 'accepted':
+            return 'not accepted'
+        intents = await self.db.fetchall('SELECT * FROM staff_app_role_intents WHERE guild_id=? AND application_id=? ORDER BY role_id',
+                                         (str(guild.id), int(application_id)))
+        if not intents:
+            await apps.set_role_apply_state(self.db, guild.id, application_id, 'no_roles', None)
+            return 'no roles configured'
+        member = guild.get_member(int(app['user_id']))
+        if member is None:
+            try:
+                member = await guild.fetch_member(int(app['user_id']))
+            except Exception:
+                member = None
+        if member is None:
+            await apps.set_role_apply_state(self.db, guild.id, application_id, 'member_missing', 'Member not found in server.')
+            for it in intents:
+                if it['state'] in ('pending', 'failed'):
+                    await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'failed', 'Member not found in server.')
+            return 'member not found'
+        applied = 0
+        failed = 0
+        for it in intents:
+            if it['state'] == 'applied':
+                applied += 1
+                continue
+            role = guild.get_role(int(it['role_id']))
+            if role is None:
+                await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'failed', 'Role no longer exists.')
+                failed += 1
+                continue
+            if role.managed:
+                await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'failed', 'Role is managed.')
+                failed += 1
+                continue
+            if guild.me is None or role >= guild.me.top_role:
+                await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'failed', 'Bot role hierarchy too low.')
+                failed += 1
+                continue
+            if role in member.roles:
+                await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'applied', None)
+                applied += 1
+                continue
+            try:
+                await member.add_roles(role, reason=f"Accepted staff application #{application_id}")
+                await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'applied', None)
+                applied += 1
+            except discord.Forbidden:
+                await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'failed', 'Forbidden (check role hierarchy/permissions).')
+                failed += 1
+            except discord.HTTPException as e:
+                # idempotent action; safe to retry later
+                await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'failed', f'Discord API error: {e.__class__.__name__}')
+                failed += 1
+            except Exception as e:
+                await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'failed', f'Error: {e.__class__.__name__}')
+                failed += 1
+        state = 'applied' if failed == 0 else ('partial' if applied > 0 else 'failed')
+        await apps.set_role_apply_state(self.db, guild.id, application_id, state, None if failed == 0 else f'{failed} role(s) need attention')
+        return f'{applied} applied, {failed} failed'
+
+    async def _role_worker(self):
+        await self.bot.wait_until_ready()
+        while not self.bot.is_closed():
+            try:
+                rows = await self.db.fetchall("SELECT DISTINCT guild_id, application_id FROM staff_app_role_intents WHERE state IN ('pending','failed') ORDER BY updated_at IS NULL DESC, updated_at ASC LIMIT 25")
+                for row in rows:
+                    # only process accepted applications
+                    app = await self.db.fetchone('SELECT status FROM staff_applications WHERE guild_id=? AND id=?', (row['guild_id'], row['application_id']))
+                    if not app or app['status'] != 'accepted':
+                        continue
+                    guild = self.bot.get_guild(int(row['guild_id']))
+                    if guild is None:
+                        continue
+                    await self.apply_role_intents_for_application(guild, int(row['application_id']))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception('Application role reconciliation worker failed')
+            await asyncio.sleep(60)
+
+
+class ApplicationsQuestionsGroup(app_commands.Group):
+    def __init__(self, bot):
+        super().__init__(name='questions', description='Configure application questions')
+        self.bot = bot
+
+    async def _manager_only(self, interaction: discord.Interaction) -> bool:
+        if not await is_manager(interaction, self.bot.db):
+            await interaction.response.send_message('Only Manager+ and administrators can manage application questions.', ephemeral=True)
+            return False
+        return True
+
+    @app_commands.command(name='list', description='List configured application questions')
+    async def list_cmd(self, interaction: discord.Interaction):
+        if not await self._manager_only(interaction):
+            return
+        rows = await apps.list_questions(self.bot.db, interaction.guild.id, active_only=True)
+        if not rows:
+            return await interaction.response.send_message('No active application questions are configured.', ephemeral=True)
+        embed = discord.Embed(title='Application questions', color=0x5865f2)
+        for q in rows:
+            embed.add_field(
+                name=f"#{q['position']} · ID {q['id']} · {'required' if q['required'] else 'optional'} · {q['style']}",
+                value=_trim(q['label'], 1024),
+                inline=False,
+            )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name='add', description='Add an application question')
+    @app_commands.choices(style=[app_commands.Choice(name='Short answer', value='short'), app_commands.Choice(name='Paragraph', value='paragraph')])
+    async def add(self, interaction: discord.Interaction, label: str, required: bool = True, max_length: app_commands.Range[int, 1, 4000] = 1000, style: app_commands.Choice[str] = None):
+        if not await self._manager_only(interaction):
+            return
+        try:
+            qid, msg = await apps.add_question(self.bot.db, interaction.guild.id, label, required=required, max_length=int(max_length), style=(style.value if style else 'paragraph'), actor_id=interaction.user.id)
+        except ValueError as e:
+            return await interaction.response.send_message(str(e), ephemeral=True)
+        await interaction.response.send_message(f'{msg}' + (f' (ID {qid})' if qid else ''), ephemeral=True)
+
+    @app_commands.command(name='edit', description='Edit an application question')
+    @app_commands.choices(style=[app_commands.Choice(name='Short answer', value='short'), app_commands.Choice(name='Paragraph', value='paragraph')])
+    async def edit(self, interaction: discord.Interaction, question_id: int, label: str = None, required: bool = None, max_length: app_commands.Range[int, 1, 4000] = None, style: app_commands.Choice[str] = None):
+        if not await self._manager_only(interaction):
+            return
+        try:
+            ok, msg = await apps.edit_question(self.bot.db, interaction.guild.id, question_id, label=label, required=required, max_length=(int(max_length) if max_length is not None else None), style=(style.value if style else None), actor_id=interaction.user.id)
+        except ValueError as e:
+            return await interaction.response.send_message(str(e), ephemeral=True)
+        await interaction.response.send_message(msg, ephemeral=True)
+
+    @app_commands.command(name='remove', description='Remove an application question')
+    async def remove(self, interaction: discord.Interaction, question_id: int):
+        if not await self._manager_only(interaction):
+            return
+        ok, msg = await apps.remove_question(self.bot.db, interaction.guild.id, question_id, actor_id=interaction.user.id)
+        await interaction.response.send_message(msg, ephemeral=True)
+
+    @app_commands.command(name='reorder', description='Move a question to a new position')
+    async def reorder(self, interaction: discord.Interaction, question_id: int, new_position: app_commands.Range[int, 1, 25]):
+        if not await self._manager_only(interaction):
+            return
+        ok, msg = await apps.reorder_question(self.bot.db, interaction.guild.id, question_id, int(new_position), actor_id=interaction.user.id)
+        await interaction.response.send_message(msg, ephemeral=True)
+
+    @app_commands.command(name='preview', description='Preview the application questions as applicants will see them')
+    async def preview(self, interaction: discord.Interaction):
+        if not await self._manager_only(interaction):
+            return
+        rows = await apps.list_questions(self.bot.db, interaction.guild.id, active_only=True)
+        if not rows:
+            return await interaction.response.send_message('No active application questions are configured.', ephemeral=True)
+        chunks = list(_chunks(rows, MAX_MODAL_INPUTS))
+        embed = discord.Embed(title='Application question preview', description=f'{len(rows)} question(s) across {len(chunks)} form step(s) (Discord modals show up to 5 inputs each).', color=0x5865f2)
+        for i, chunk in enumerate(chunks, start=1):
+            lines = []
+            for q in chunk:
+                req = 'required' if q['required'] else 'optional'
+                lines.append(f"- #{q['position']} [{req}, {q['style']}, max {q['max_length']}]: {q['label']}")
+            embed.add_field(name=f'Step {i}', value=_trim('\n'.join(lines), 1024), inline=False)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class ApplicationsGroup(app_commands.Group):
+    def __init__(self, bot):
+        super().__init__(name='applications', description='Staff application system')
+        self.bot = bot
+        self.add_command(ApplicationsQuestionsGroup(bot))
+
+    async def _manager_only(self, interaction: discord.Interaction) -> bool:
+        if not await is_manager(interaction, self.bot.db):
+            await interaction.response.send_message('Only Manager+ and administrators can manage applications.', ephemeral=True)
+            return False
+        return True
+
+    async def _reviewer_or_manager(self, interaction: discord.Interaction) -> bool:
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message('Server only.', ephemeral=True)
+            return False
+        settings = await apps.ensure_settings(self.bot.db, interaction.guild.id)
+        if is_reviewer_member(interaction.user, settings) or sensitive_manager(interaction.user, await load_config(self.bot.db, str(interaction.guild.id))):
+            return True
+        await interaction.response.send_message('Only authorised reviewers or managers can do that.', ephemeral=True)
+        return False
+
+    @app_commands.command(name='config', description='Show application system configuration and readiness')
+    async def config(self, interaction: discord.Interaction):
+        if not await self._manager_only(interaction):
+            return
+        settings = await apps.ensure_settings(self.bot.db, interaction.guild.id)
+        questions = await apps.list_questions(self.bot.db, interaction.guild.id, active_only=True)
+        service = self.bot.get_cog('Applications')
+        issues = service._config_issues(interaction.guild, settings) if service else ['Applications service is not loaded.']
+        # async review-channel privacy check
+        review_note = 'not checked'
+        if service and settings.get('review_channel_id'):
+            _, err = await service._safe_review_channel(interaction.guild, settings)
+            review_note = 'private/ok' if not err else err
+        embed = discord.Embed(title='Applications configuration', color=0x5865f2)
+        embed.add_field(name='Status', value='Open' if settings.get('enabled') else 'Closed', inline=True)
+        embed.add_field(name='Cooldown', value=f"{int(settings.get('cooldown_seconds') or 0)} seconds", inline=True)
+        embed.add_field(name='Questions', value=str(len(questions)), inline=True)
+        embed.add_field(name='Panel channel', value=_channel_text(settings.get('panel_channel_id')), inline=True)
+        embed.add_field(name='Review channel', value=_channel_text(settings.get('review_channel_id')), inline=True)
+        embed.add_field(name='Review privacy', value=_trim(review_note, 1024), inline=False)
+        embed.add_field(name='Accepted archive', value=_channel_text(settings.get('accepted_channel_id')), inline=True)
+        embed.add_field(name='Denied archive', value=_channel_text(settings.get('denied_channel_id')), inline=True)
+        embed.add_field(name='Reviewer roles', value=_trim(_role_mentions(settings.get('reviewer_role_ids')), 1024), inline=False)
+        embed.add_field(name='Accepted roles', value=_trim(_role_mentions(settings.get('accepted_role_ids')), 1024), inline=False)
+        embed.add_field(name='Trigger onboarding on accept', value='Yes' if settings.get('trigger_onboarding') else 'No', inline=True)
+        embed.add_field(name='Panel message', value=str(settings.get('panel_message_id') or 'not posted'), inline=True)
+        instructions = settings.get('instructions') or ''
+        embed.add_field(name='Instructions', value=_trim(instructions, 1024) if instructions else '(none)', inline=False)
+        if issues:
+            embed.add_field(name='Readiness issues', value=_trim('\n'.join(f'- {i}' for i in issues[:10]), 1024), inline=False)
+        else:
+            embed.add_field(name='Readiness', value='Basic configuration looks ready. Still verify review-channel privacy and role hierarchy on the real server.', inline=False)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name='setup', description='Configure the staff application system')
+    @app_commands.describe(
+        panel_channel='Channel where the Apply panel is posted',
+        review_channel='Private channel where applications are reviewed',
+        accepted_archive_channel='Channel where accepted applications are archived',
+        denied_archive_channel='Channel where denied applications are archived',
+        reviewer_role='Reviewer role (use reviewer_role_2/3 for more)',
+        reviewer_role_2='Additional reviewer role',
+        reviewer_role_3='Additional reviewer role',
+        accepted_role='Role granted on acceptance (optional)',
+        accepted_role_2='Additional accepted role',
+        accepted_role_3='Additional accepted role',
+        cooldown_seconds='Cooldown before reapplying (seconds)',
+        trigger_onboarding='Whether acceptance should trigger onboarding integration note',
+        instructions='Instructions shown to applicants',
+        clear_instructions='Clear instructions'
+    )
+    async def setup(self, interaction: discord.Interaction,
+                    panel_channel: discord.TextChannel = None,
+                    review_channel: discord.TextChannel = None,
+                    accepted_archive_channel: discord.TextChannel = None,
+                    denied_archive_channel: discord.TextChannel = None,
+                    reviewer_role: discord.Role = None,
+                    reviewer_role_2: discord.Role = None,
+                    reviewer_role_3: discord.Role = None,
+                    accepted_role: discord.Role = None,
+                    accepted_role_2: discord.Role = None,
+                    accepted_role_3: discord.Role = None,
+                    cooldown_seconds: app_commands.Range[int, 0, 31536000] = None,
+                    trigger_onboarding: bool = None,
+                    instructions: str = None,
+                    clear_instructions: bool = False):
+        if not await self._manager_only(interaction):
+            return
+        guild = interaction.guild
+        assert guild
+        # validate channels belong to guild and are text channels
+        for label, ch in (('Panel channel', panel_channel), ('Review channel', review_channel), ('Accepted archive channel', accepted_archive_channel), ('Denied archive channel', denied_archive_channel)):
+            if ch is not None and (not isinstance(ch, discord.TextChannel) or ch.guild.id != guild.id):
+                return await interaction.response.send_message(f'{label} must be a text channel in this server.', ephemeral=True)
+        # validate roles
+        reviewer_roles = [r for r in (reviewer_role, reviewer_role_2, reviewer_role_3) if r is not None]
+        accepted_roles = [r for r in (accepted_role, accepted_role_2, accepted_role_3) if r is not None]
+        for label, roles in (('Reviewer role', reviewer_roles), ('Accepted role', accepted_roles)):
+            for role in roles:
+                if role.guild.id != guild.id or role.is_default():
+                    return await interaction.response.send_message(f'{label} must be a real server role (not @everyone).', ephemeral=True)
+                if role.managed:
+                    return await interaction.response.send_message(f'{label} {role.mention} is managed and cannot be used.', ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if accepted_roles:
+            if guild.me is None:
+                return await interaction.response.send_message('Bot member not available.', ephemeral=True)
+            for role in accepted_roles:
+                if role >= guild.me.top_role:
+                    return await interaction.response.send_message(f'I cannot assign {role.mention} because it is above or equal to my top role.', ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        settings = await apps.ensure_settings(self.bot.db, guild.id)
+        # review channel privacy pre-check before saving it as review channel
+        if review_channel is not None:
+            test_settings = dict(settings)
+            if reviewer_roles:
+                test_settings['reviewer_role_ids'] = [str(r.id) for r in reviewer_roles]
+            service = self.bot.get_cog('Applications')
+            cfg = await load_config(self.bot.db, str(guild.id))
+            if service is None or not await safe_review_channel(guild, review_channel, cfg, test_settings):
+                return await interaction.response.send_message('The selected review channel is not verifiably private to authorised reviewers/managers, or the bot cannot verify member visibility. Fix channel permissions and ensure Server Members intent is available.', ephemeral=True)
+
+        updates = {}
+        if panel_channel is not None: updates['panel_channel_id'] = str(panel_channel.id)
+        if review_channel is not None: updates['review_channel_id'] = str(review_channel.id)
+        if accepted_archive_channel is not None: updates['accepted_channel_id'] = str(accepted_archive_channel.id)
+        if denied_archive_channel is not None: updates['denied_channel_id'] = str(denied_archive_channel.id)
+        if reviewer_roles: updates['reviewer_role_ids'] = [str(r.id) for r in reviewer_roles]
+        if accepted_roles: updates['accepted_role_ids'] = [str(r.id) for r in accepted_roles]
+        if cooldown_seconds is not None: updates['cooldown_seconds'] = int(cooldown_seconds)
+        if trigger_onboarding is not None: updates['trigger_onboarding'] = bool(trigger_onboarding)
+        if clear_instructions: updates['instructions'] = ''
+        elif instructions is not None: updates['instructions'] = instructions
+
+        if not updates:
+            return await interaction.response.send_message('No settings changed. Use /applications config to view current settings.', ephemeral=True)
+        await apps.set_settings(self.bot.db, guild.id, **updates)
+        await interaction.response.send_message('Application settings updated. Use /applications config to review readiness and /applications panel to post the panel.', ephemeral=True)
+
+    @app_commands.command(name='open', description='Open staff applications')
+    async def open_cmd(self, interaction: discord.Interaction):
+        if not await self._manager_only(interaction):
+            return
+        await apps.set_settings(self.bot.db, interaction.guild.id, enabled=True)
+        await interaction.response.send_message('Staff applications are now open (if the panel and questions are configured).', ephemeral=True)
+
+    @app_commands.command(name='close', description='Close staff applications')
+    async def close_cmd(self, interaction: discord.Interaction):
+        if not await self._manager_only(interaction):
+            return
+        await apps.set_settings(self.bot.db, interaction.guild.id, enabled=False)
+        await interaction.response.send_message('Staff applications are now closed.', ephemeral=True)
+
+    @app_commands.command(name='panel', description='Post or refresh the application panel')
+    async def panel(self, interaction: discord.Interaction, channel: discord.TextChannel = None):
+        if not await self._manager_only(interaction):
+            return
+        guild = interaction.guild
+        settings = await apps.ensure_settings(self.bot.db, guild.id)
+        target = channel
+        if target is None and settings.get('panel_channel_id'):
+            target = guild.get_channel(int(settings['panel_channel_id']))
+        if target is None:
+            return await interaction.response.send_message('Set a panel channel in /applications setup or provide a channel.', ephemeral=True)
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.response.send_message('Application service is unavailable.', ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ok, msg = await service.post_panel(guild, target, interaction.user.id)
+        await interaction.followup.send(msg, ephemeral=True)
+
+    @app_commands.command(name='view', description='View a staff application (private)')
+    async def view(self, interaction: discord.Interaction, application_id: int):
+        if not await self._reviewer_or_manager(interaction):
+            return
+        app = await apps.get_application(self.bot.db, interaction.guild.id, application_id)
+        if not app:
+            return await interaction.response.send_message('Application not found.', ephemeral=True)
+        embed = application_embed(app, guild=interaction.guild)
+        # show role intent status
+        intents = await self.bot.db.fetchall('SELECT role_id,state,error FROM staff_app_role_intents WHERE guild_id=? AND application_id=? ORDER BY role_id', (str(interaction.guild.id), int(application_id)))
+        if intents:
+            lines = []
+            for it in intents[:10]:
+                extra = f" ({it['error']})" if it['error'] else ''
+                lines.append(f"<@&{it['role_id']}>: {it['state']}{extra}")
+            embed.add_field(name='Role assignment', value=_trim('\n'.join(lines), 1024), inline=False)
+        await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='stats', description='Show application counts')
+    async def stats(self, interaction: discord.Interaction):
+        if not await self._reviewer_or_manager(interaction):
+            return
+        counts = await apps.stats(self.bot.db, interaction.guild.id)
+        embed = discord.Embed(title='Application stats', color=0x5865f2)
+        for key in ('pending', 'information_requested', 'accepted', 'denied', 'draft', 'total'):
+            embed.add_field(name=key.replace('_', ' ').title(), value=str(counts.get(key, 0)), inline=True)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name='retry-roles', description='Retry pending/failed accepted-application role assignments')
+    async def retry_roles(self, interaction: discord.Interaction, application_id: int):
+        if not await self._manager_only(interaction):
+            return
+        app = await apps.get_application(self.bot.db, interaction.guild.id, application_id)
+        if not app:
+            return await interaction.response.send_message('Application not found.', ephemeral=True)
+        if app.get('status') != 'accepted':
+            return await interaction.response.send_message('Only accepted applications can have roles applied.', ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        service = self.bot.get_cog('Applications')
+        result = await service.apply_role_intents_for_application(interaction.guild, application_id)
+        await interaction.followup.send(f'Role reconciliation result: {result}', ephemeral=True)
+
+    @app_commands.command(name='decide', description='Decide an application (fallback when review message is unavailable)')
+    @app_commands.choices(decision=[app_commands.Choice(name='Accept', value='accepted'), app_commands.Choice(name='Deny', value='denied')])
+    async def decide_cmd(self, interaction: discord.Interaction, application_id: int, decision: app_commands.Choice[str], reason: str):
+        # must be reviewer/manager and we still require private review context.
+        if not await self._reviewer_or_manager(interaction):
+            return
+        settings = await apps.ensure_settings(self.bot.db, interaction.guild.id)
+        cfg = await load_config(self.bot.db, str(interaction.guild.id))
+        if not isinstance(interaction.channel, discord.TextChannel) or not await safe_review_channel(interaction.guild, interaction.channel, cfg, settings):
+            return await interaction.response.send_message('Use this in the verified private review channel.', ephemeral=True)
+        # reuse same handler by faking the checks: _can_review_interaction will pass if in verified review channel
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.response.send_message('Application service is unavailable.', ephemeral=True)
+        # Build a fake interaction-like path: call handle_decision which rechecks.
+        # handle_decision will respond to interaction.
+        # But handle_decision checks message ownership only when interaction.message exists; slash command has no message.
+        await service.handle_decision(interaction, application_id, decision.value, reason)
+
+    @app_commands.command(name='request-info', description='Request more information for a pending application (fallback)')
+    async def request_info_cmd(self, interaction: discord.Interaction, application_id: int, note: str):
+        if not await self._reviewer_or_manager(interaction):
+            return
+        settings = await apps.ensure_settings(self.bot.db, interaction.guild.id)
+        cfg = await load_config(self.bot.db, str(interaction.guild.id))
+        if not isinstance(interaction.channel, discord.TextChannel) or not await safe_review_channel(interaction.guild, interaction.channel, cfg, settings):
+            return await interaction.response.send_message('Use this in the verified private review channel.', ephemeral=True)
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.response.send_message('Application service is unavailable.', ephemeral=True)
+        await service.handle_request_info(interaction, application_id, note)
+
+    @app_commands.command(name='list', description='List recent applications (metadata only)')
+    @app_commands.choices(status=[app_commands.Choice(name='Pending',value='pending'),app_commands.Choice(name='Information requested',value='information_requested'),app_commands.Choice(name='Accepted',value='accepted'),app_commands.Choice(name='Denied',value='denied'),app_commands.Choice(name='Draft',value='draft')])
+    async def list_cmd(self, interaction: discord.Interaction, status: app_commands.Choice[str] = None):
+        if not await self._reviewer_or_manager(interaction):
+            return
+        rows = await apps.list_applications(self.bot.db, interaction.guild.id, status=(status.value if status else None), limit=15)
+        if not rows:
+            return await interaction.response.send_message('No applications found.', ephemeral=True)
+        embed = discord.Embed(title='Applications', color=0x5865f2)
+        for app in rows:
+            submitted = f" <t:{int(app['submitted_at'])}:R>" if app.get('submitted_at') else ''
+            embed.add_field(name=f"#{app['id']} · {app['status']}", value=f"<@{app['user_id']}> (`{app['user_id']}`){submitted}", inline=False)
+        await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='repost-review', description='Re-post a pending application review message to the configured review channel')
+    async def repost_review(self, interaction: discord.Interaction, application_id: int):
+        if not await self._manager_only(interaction):
+            return
+        app = await apps.get_application(self.bot.db, interaction.guild.id, application_id)
+        if not app:
+            return await interaction.response.send_message('Application not found.', ephemeral=True)
+        if app.get('status') not in ('pending', 'information_requested'):
+            return await interaction.response.send_message('Only pending/information-requested applications can have an active review message.', ephemeral=True)
+        settings = await apps.ensure_settings(self.bot.db, interaction.guild.id)
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.response.send_message('Application service unavailable.', ephemeral=True)
+        channel, err = await service._safe_review_channel(interaction.guild, settings)
+        if channel is None:
+            return await interaction.response.send_message(err or 'Review channel is not available.', ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        embed = application_embed(app, guild=interaction.guild)
+        view = ApplicationReviewView(self.bot, interaction.guild.id, int(app['id']))
+        try:
+            msg = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+            await apps.set_review_message(self.bot.db, interaction.guild.id, app['id'], channel.id, msg.id)
+            self.bot.add_view(view, message_id=msg.id)
+        except Exception:
+            return await interaction.followup.send('Failed to post the review message.', ephemeral=True)
+        await interaction.followup.send(f"Review message posted for application #{app['id']} in {channel.mention}.", ephemeral=True)

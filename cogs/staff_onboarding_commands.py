@@ -1,0 +1,387 @@
+"""Manager configuration and controls for private staff onboarding."""
+import asyncio
+import discord
+from discord import app_commands
+from core.database import now_epoch
+from core.config_store import load_config
+from core.staff_onboarding import validate_template
+from core.interaction_errors import SafeModal
+from cogs.private_strikes import is_manager,safe_review_channel
+
+
+class PanelStyleModal(SafeModal):
+    def __init__(self,bot,gid,row):
+        super().__init__(title='Onboarding panel message')
+        self.bot,self.gid=bot,str(gid)
+        self.old_title,self.old_description=row['panel_title'],row['panel_description']
+        self.title_input=discord.ui.TextInput(label='Embed title',default=self.old_title,max_length=256)
+        self.description_input=discord.ui.TextInput(label='Embed message',style=discord.TextStyle.paragraph,default=self.old_description,max_length=4000)
+        self.add_item(self.title_input);self.add_item(self.description_input)
+
+    async def on_submit(self,interaction):
+        if not interaction.guild or str(interaction.guild.id)!=self.gid or not await is_manager(interaction,self.bot.db):
+            return await interaction.response.send_message('Only Manager+ can edit onboarding.',ephemeral=True)
+        from core.onboarding_resources import utf16_length
+        title,description=self.title_input.value,self.description_input.value
+        if not title.strip() or not description.strip():return await interaction.response.send_message('A title and message are required.',ephemeral=True)
+        if utf16_length(title)>256 or utf16_length(description)>4000:return await interaction.response.send_message('Use a title up to 256 characters and a message up to 4,000 characters.',ephemeral=True)
+        service=self.bot.get_cog('StaffOnboarding')
+        if not service:return await interaction.response.send_message('Onboarding is unavailable.',ephemeral=True)
+        async with service.guild_locks.setdefault(self.gid,asyncio.Lock()):
+            async with self.bot.db._lock:
+                c=self.bot.db._conn
+                try:
+                    c.execute('BEGIN IMMEDIATE')
+                    changed=c.execute('UPDATE staff_onboarding_settings SET panel_title=?,panel_description=? WHERE guild_id=? AND panel_title=? AND panel_description=?',(title,description,self.gid,self.old_title,self.old_description)).rowcount
+                    if changed:c.execute("INSERT INTO staff_onboarding_events(guild_id,actor_id,kind,created_at) VALUES(?,?,'panel_style_configured',?)",(self.gid,str(interaction.user.id),now_epoch()))
+                    c.commit()
+                except Exception:c.rollback();raise
+        await interaction.response.send_message('Panel message saved for new panels; existing messages were not changed.' if changed else 'Settings changed while the editor was open. Reopen it and try again.',ephemeral=True)
+
+
+class ResourceEditModal(SafeModal):
+    def __init__(self,bot,guild_id,role_id,section,original):
+        if section not in ('welcome','guide','rules','training','responsibilities','support'):raise ValueError('Invalid resource section')
+        super().__init__(title='Edit '+section.title())
+        self.bot,self.guild_id,self.role_id,self.section,self.original=bot,str(guild_id),str(role_id),section,original or ''
+        from core.onboarding_resources import utf16_length,chunks_by_units
+        if utf16_length(self.original)>20000:raise ValueError('This section exceeds the editor limit; no text was changed.')
+        chunks=chunks_by_units(self.original,4000)
+        if len(chunks)>5:raise ValueError('This section cannot fit safely in five editor parts; no text was changed.')
+        self.parts=[]
+        for i in range(5):
+            field=discord.ui.TextInput(label=f'{section.title()} · part {i+1}/5',style=discord.TextStyle.paragraph,
+                default=chunks[i] if i<len(chunks) else '',max_length=4000,required=False)
+            self.parts.append(field);self.add_item(field)
+        self.content=self.parts[0]
+
+    async def on_submit(self,interaction):
+        if not interaction.guild or str(interaction.guild.id)!=self.guild_id or not await is_manager(interaction,self.bot.db):
+            return await interaction.response.send_message('Only Manager+ can edit these resources.',ephemeral=True)
+        from core.onboarding_resources import utf16_length
+        if any(utf16_length(part.value)>4000 for part in self.parts):return await interaction.response.send_message('Each editor part must be at most 4,000 characters.',ephemeral=True)
+        value=''.join(part.value for part in self.parts)
+        if utf16_length(value)>20000:return await interaction.response.send_message('This section exceeds 20,000 characters.',ephemeral=True)
+        if self.section in ('welcome','guide','rules','training') and not value.strip():
+            return await interaction.response.send_message('This required section cannot be empty.',ephemeral=True)
+        service=self.bot.get_cog('StaffOnboarding')
+        if not service:return await interaction.response.send_message('Onboarding is unavailable.',ephemeral=True)
+        conflict=False
+        async with service.guild_locks.setdefault(self.guild_id,asyncio.Lock()):
+            async with self.bot.db._lock:
+                c=self.bot.db._conn
+                try:
+                    c.execute('BEGIN IMMEDIATE')
+                    row=c.execute('SELECT * FROM staff_onboarding_roles WHERE guild_id=? AND role_id=?',(self.guild_id,self.role_id)).fetchone()
+                    if not row or (row[self.section] or '')!=self.original:
+                        c.rollback();conflict=True
+                    else:
+                        # section is restricted to a fixed list in the constructor.
+                        c.execute(f'UPDATE staff_onboarding_roles SET {self.section}=? WHERE guild_id=? AND role_id=?',(value,self.guild_id,self.role_id))
+                        c.execute("""UPDATE staff_onboarding_members SET resources_state='dirty',status=CASE WHEN status='completed' THEN 'accepted' ELSE status END,updated_at=?
+                            WHERE guild_id=? AND role_id=? AND notebook_id IS NOT NULL AND resources_state='sent'""",(now_epoch(),self.guild_id,self.role_id))
+                        c.execute("INSERT INTO staff_onboarding_events(guild_id,actor_id,role_id,kind,created_at) VALUES(?,?,?,'resources_configured',?)",(self.guild_id,str(interaction.user.id),self.role_id,now_epoch()))
+                        c.commit()
+                except Exception:c.rollback();raise
+        await interaction.response.send_message('This section changed while the editor was open. Reopen it and try again.' if conflict else 'Saved. Existing notebook resource messages will be updated after privacy checks.',ephemeral=True)
+
+
+class RequiredResourcesModal(SafeModal):
+    def __init__(self,bot,guild_id,role_id,row):
+        super().__init__(title='Onboarding resources')
+        self.bot,self.guild_id,self.role_id=bot,str(guild_id),str(role_id)
+        self.keys=('welcome','guide','rules','training')
+        self.before={key:row[key] or '' for key in self.keys}
+        self.inputs={}
+        for key in self.keys:
+            field=discord.ui.TextInput(label=key.title(),style=discord.TextStyle.paragraph,default=self.before[key],required=True,max_length=900)
+            self.inputs[key]=field;self.add_item(field)
+
+    async def on_submit(self,interaction):
+        if not interaction.guild or str(interaction.guild.id)!=self.guild_id or not await is_manager(interaction,self.bot.db):
+            return await interaction.response.send_message('Only Manager+ can edit these resources.',ephemeral=True)
+        values=[self.inputs[key].value.strip() for key in self.keys]
+        if any(not value for value in values):return await interaction.response.send_message('All four sections are required.',ephemeral=True)
+        service=self.bot.get_cog('StaffOnboarding')
+        if not service:return await interaction.response.send_message('Onboarding is unavailable.',ephemeral=True)
+        conflict=False
+        async with service.guild_locks.setdefault(self.guild_id,asyncio.Lock()):
+            async with self.bot.db._lock:
+                c=self.bot.db._conn
+                try:
+                    c.execute('BEGIN IMMEDIATE')
+                    row=c.execute('SELECT * FROM staff_onboarding_roles WHERE guild_id=? AND role_id=?',(self.guild_id,self.role_id)).fetchone()
+                    if not row or any((row[key] or '')!=self.before[key] for key in self.keys):
+                        c.rollback();conflict=True
+                    else:
+                        c.execute('UPDATE staff_onboarding_roles SET welcome=?,guide=?,rules=?,training=? WHERE guild_id=? AND role_id=?',(*values,self.guild_id,self.role_id))
+                        c.execute("""UPDATE staff_onboarding_members SET resources_state='dirty',status=CASE WHEN status='completed' THEN 'accepted' ELSE status END,updated_at=?
+                            WHERE guild_id=? AND role_id=? AND notebook_id IS NOT NULL AND resources_state='sent'""",(now_epoch(),self.guild_id,self.role_id))
+                        c.execute("INSERT INTO staff_onboarding_events(guild_id,actor_id,role_id,kind,created_at) VALUES(?,?,?,'resources_configured',?)",(self.guild_id,str(interaction.user.id),self.role_id,now_epoch()))
+                        c.commit()
+                except Exception:c.rollback();raise
+        await interaction.response.send_message('Resources changed while this form was open. Reopen it to avoid overwriting newer changes.' if conflict else 'Resources saved. Existing notebooks will be updated after privacy checks.',ephemeral=True)
+
+
+class StaffOnboardingGroup(app_commands.Group):
+    def __init__(self,bot,*,name='staff-onboarding'):
+        super().__init__(name=name,description='Configure and manage private staff onboarding')
+        self.bot,self.db=bot,bot.db
+
+    @app_commands.command(name='menu',description='Open the staff onboarding configuration menu')
+    async def menu(self,interaction:discord.Interaction):
+        from cogs.onboarding_config_ui import open_menu
+        await open_menu(self.bot,interaction)
+
+    @app_commands.command(name='configure',description='Set onboarding, private audit and welcome channels')
+    @app_commands.describe(panel_channel='Shared panel channel or private-thread parent',audit_channel='Manager-only audit channel',announcement_channel='Optional new-staff welcome channel',announce='Announce new staff when enabled',archive_on_remove='Remove notebook access when staff roles are removed',shared_panel='Post personal panels in the shared channel instead of private threads')
+    async def configure(self,interaction:discord.Interaction,panel_channel:discord.TextChannel,audit_channel:discord.TextChannel,announcement_channel:discord.TextChannel=None,announce:bool=False,archive_on_remove:bool=True,shared_panel:bool=None):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can configure onboarding.',ephemeral=True)
+        guild=interaction.guild;gid=str(guild.id)
+        if any(ch.guild.id!=guild.id for ch in [panel_channel,audit_channel]+([announcement_channel] if announcement_channel else [])):
+            return await interaction.response.send_message('All channels must belong to this server.',ephemeral=True)
+        if announce and not announcement_channel:return await interaction.response.send_message('Choose an announcement channel or turn announcements off.',ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        cfg=await load_config(self.db,gid)
+        if not await safe_review_channel(guild,audit_channel,cfg):return await interaction.followup.send('Cannot verify the audit channel is manager-only. Administrators bypass channel restrictions.',ephemeral=True)
+        old_settings=await self.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
+        mode=('shared' if shared_panel else 'private') if shared_panel is not None else (old_settings['panel_mode'] if old_settings else 'private')
+        mine=panel_channel.permissions_for(guild.me) if guild.me else None
+        required=('view_channel','send_messages','embed_links','read_message_history') if mode=='shared' else ('view_channel','send_messages','send_messages_in_threads','create_private_threads','manage_threads')
+        if not mine or not all(getattr(mine,p,False) for p in required):
+            return await interaction.followup.send('The bot is missing required permissions for the selected panel mode: '+', '.join(required)+'.',ephemeral=True)
+        service=self.bot.get_cog('StaffOnboarding')
+        async with service.guild_locks.setdefault(gid,asyncio.Lock()):
+            old=await self.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
+            if (old is None)!=(old_settings is None) or (old and old_settings and any(old[k]!=old_settings[k] for k in ('panel_mode','panel_channel_id','audit_channel_id','announcement_channel_id','announcements_enabled','archive_on_remove'))):
+                return await interaction.followup.send('Onboarding settings changed while you were configuring them. Review and try again.',ephemeral=True)
+            if old and old['panel_channel_id'] and old['panel_channel_id']!=str(panel_channel.id):
+                existing=await self.db.fetchone('SELECT 1 FROM staff_onboarding_members WHERE guild_id=? AND thread_id IS NOT NULL LIMIT 1',(gid,))
+                if existing:return await interaction.followup.send('Existing private onboarding threads use the current parent. Move/recover them through a migration before changing it.',ephemeral=True)
+            await self.db.execute("""INSERT INTO staff_onboarding_settings(guild_id,panel_channel_id,announcement_channel_id,audit_channel_id,announcements_enabled,archive_on_remove,panel_mode)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(guild_id) DO UPDATE SET panel_channel_id=excluded.panel_channel_id,
+                announcement_channel_id=excluded.announcement_channel_id,audit_channel_id=excluded.audit_channel_id,
+                announcements_enabled=excluded.announcements_enabled,archive_on_remove=excluded.archive_on_remove,panel_mode=excluded.panel_mode""",
+                (gid,str(panel_channel.id),str(announcement_channel.id) if announcement_channel else None,str(audit_channel.id),int(announce),int(archive_on_remove),mode))
+            if mode=='shared' and old and old['panel_mode']!='shared':
+                # Inventory existing role holders silently before tracking new role grants.
+                await self.db.execute_changed('UPDATE staff_onboarding_settings SET baseline_ready=0 WHERE guild_id=?',(gid,))
+            new_announcement=str(announcement_channel.id) if announcement_channel else None
+            if not announce or (old and old['announcement_channel_id']!=new_announcement):
+                await self.db.execute_changed("UPDATE staff_onboarding_events SET delivery='cancelled' WHERE guild_id=? AND kind='welcome' AND delivery='pending'",(gid,))
+            if old and old['audit_channel_id']!=str(audit_channel.id):
+                await self.db.execute_changed("UPDATE staff_onboarding_events SET delivery='cancelled' WHERE guild_id=? AND kind!='welcome' AND delivery='pending'",(gid,))
+            await service.event(gid,'settings_changed',actor_id=interaction.user.id)
+        message='Shared personal panels are visible to everyone who can view the channel; only the targeted member can answer. Notebooks and audit remain private.' if mode=='shared' else 'Staff must see the parent; Manager+ need Manage Threads. Non-manager Manage Threads access can expose private threads, so onboarding pauses if detected.'
+        await interaction.followup.send('Channels saved. '+message+' Discord administrators bypass restrictions. Configure roles and resources, then enable detection.',ephemeral=True)
+
+    @app_commands.command(name='panel-style',description='Customize the onboarding panel title and message')
+    async def panel_style(self,interaction:discord.Interaction):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can configure onboarding.',ephemeral=True)
+        row=await self.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(str(interaction.guild.id),))
+        if not row:return await interaction.response.send_message('Configure the onboarding channels first.',ephemeral=True)
+        await interaction.response.send_modal(PanelStyleModal(self.bot,interaction.guild.id,row))
+
+    @app_commands.command(name='role',description='Configure a staff role and private notebook layout')
+    @app_commands.describe(role='Staff role to detect',emoji='Unicode role emoji for notebook names',category='Notebook category',senior_role='Optional role allowed to view notebooks',name_template='Use {emoji}, {username}, {user_id}, {role}')
+    async def role(self,interaction:discord.Interaction,role:discord.Role,emoji:str,category:discord.CategoryChannel,senior_role:discord.Role=None,name_template:str='{emoji}-{username}-notebook'):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can configure onboarding.',ephemeral=True)
+        guild=interaction.guild;gid=str(guild.id)
+        if role.guild.id!=guild.id or category.guild.id!=guild.id or role.id==guild.default_role.id or (senior_role and (senior_role.guild.id!=guild.id or senior_role.id==guild.default_role.id)):
+            return await interaction.response.send_message('Use roles and a category from this server; @everyone is not allowed.',ephemeral=True)
+        emoji=emoji.strip()
+        if len(emoji)>32 or any(ord(c)<32 for c in emoji):return await interaction.response.send_message('Use a Unicode emoji of up to 32 characters.',ephemeral=True)
+        try:validate_template(name_template)
+        except ValueError as exc:return await interaction.response.send_message(str(exc),ephemeral=True)
+        service=self.bot.get_cog('StaffOnboarding')
+        async with service.guild_locks.setdefault(gid,asyncio.Lock()):
+            old=await self.db.fetchone('SELECT * FROM staff_onboarding_roles WHERE guild_id=? AND role_id=?',(gid,str(role.id)))
+            await self.db.execute("""INSERT INTO staff_onboarding_roles(guild_id,role_id,emoji,notebook_category_id,notebook_template,senior_role_id)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(guild_id,role_id) DO UPDATE SET emoji=excluded.emoji,
+                notebook_category_id=excluded.notebook_category_id,notebook_template=excluded.notebook_template,senior_role_id=excluded.senior_role_id""",
+                (gid,str(role.id),emoji,str(category.id),name_template,str(senior_role.id) if senior_role else None))
+            if not old:
+                # Never mass-announce all existing holders of a newly configured role.
+                await self.db.execute_changed('UPDATE staff_onboarding_settings SET baseline_ready=0 WHERE guild_id=?',(gid,))
+            else:
+                await self.db.execute_changed("UPDATE staff_onboarding_members SET notebook_state='dirty',status=CASE WHEN status='completed' THEN 'accepted' ELSE status END,updated_at=? WHERE guild_id=? AND role_id=? AND notebook_id IS NOT NULL AND notebook_state='ready'",(now_epoch(),gid,str(role.id)))
+            await service.event(gid,'role_configured',actor_id=interaction.user.id,role_id=role.id)
+        await interaction.response.send_message('Role configuration saved. The selected senior role can view notebooks; Discord administrators always bypass restrictions. Newly added roles are baselined without mass announcements.',ephemeral=True)
+
+    @app_commands.command(name='setup',description='See the next steps for staff onboarding setup')
+    async def setup_guide(self,interaction:discord.Interaction):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can configure onboarding.',ephemeral=True)
+        gid=str(interaction.guild.id)
+        settings=await self.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
+        roles=await self.db.fetchall('SELECT * FROM staff_onboarding_roles WHERE guild_id=?',(gid,))
+        missing=[str(r['role_id']) for r in roles if not all((r[k] or '').strip() for k in ('welcome','guide','rules','training'))]
+        state='enabled' if settings and settings['enabled'] else 'disabled'
+        text=(f'Onboarding is **{state}**.\n'
+            '1. Set the panel and private audit channels with `/staff-onboarding configure`; use shared_panel:true for personal panels in a shared channel.\n'
+            '2. Add each staff role and private notebook category with `/staff-onboarding role`.\n'
+            '3. Use `/staff-onboarding menu` to select a role and edit each resource and panel message.\n'
+            '4. When ready, use `/staff-onboarding enable enabled:true`. Existing staff are silently baselined.\n'
+            f"Channels: {'configured' if settings and settings['panel_channel_id'] and settings['audit_channel_id'] else 'not configured'} · roles: {len(roles)} · roles missing required resources: {len(missing)}.\n"
+            'Use `/staff-onboarding status` for delivery issues. Shared panels are visible to channel viewers; notebooks and audit remain private.')
+        await interaction.response.send_message(text,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='edit-all',description='Edit the four required resources in one large form')
+    async def edit_all(self,interaction:discord.Interaction,role:discord.Role):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can edit onboarding.',ephemeral=True)
+        if role.guild.id!=interaction.guild.id:return await interaction.response.send_message('Choose a role in this server.',ephemeral=True)
+        row=await self.db.fetchone('SELECT * FROM staff_onboarding_roles WHERE guild_id=? AND role_id=?',(str(interaction.guild.id),str(role.id)))
+        if not row:return await interaction.response.send_message('Configure this role first with /staff-onboarding role.',ephemeral=True)
+        if any(len(row[key] or '')>900 for key in ('welcome','guide','rules','training')):
+            return await interaction.response.send_message('A section is longer than this combined editor supports. Use the individual section editor to preserve all text.',ephemeral=True)
+        await interaction.response.send_modal(RequiredResourcesModal(self.bot,interaction.guild.id,role.id,row))
+
+    @app_commands.command(name='edit',description='Edit one onboarding resource in a large text box')
+    @app_commands.choices(section=[app_commands.Choice(name='Welcome',value='welcome'),app_commands.Choice(name='Guide',value='guide'),
+        app_commands.Choice(name='Rules',value='rules'),app_commands.Choice(name='Training',value='training'),
+        app_commands.Choice(name='Responsibilities',value='responsibilities'),app_commands.Choice(name='Help and support',value='support')])
+    async def edit_resource(self,interaction:discord.Interaction,role:discord.Role,section:app_commands.Choice[str]):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can edit onboarding.',ephemeral=True)
+        if role.guild.id!=interaction.guild.id or section.value not in ('welcome','guide','rules','training','responsibilities','support'):
+            return await interaction.response.send_message('Choose a configured role and valid section.',ephemeral=True)
+        row=await self.db.fetchone('SELECT * FROM staff_onboarding_roles WHERE guild_id=? AND role_id=?',(str(interaction.guild.id),str(role.id)))
+        if not row:return await interaction.response.send_message('Configure this role first with /staff-onboarding role.',ephemeral=True)
+        try:modal=ResourceEditModal(self.bot,interaction.guild.id,role.id,section.value,row[section.value])
+        except ValueError as exc:return await interaction.response.send_message(str(exc),ephemeral=True)
+        await interaction.response.send_modal(modal)
+
+    @app_commands.command(name='resources',description='Configure role-specific welcome and training sections')
+    @app_commands.describe(role='Configured staff role',welcome='Welcome content',guide='Staff guide or link',rules='Staff rules or link',training='Training materials or link',responsibilities='Optional responsibilities',support='Optional help and support')
+    async def resources(self,interaction:discord.Interaction,role:discord.Role,welcome:str,guide:str,rules:str,training:str,responsibilities:str='',support:str=''):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can configure resources.',ephemeral=True)
+        values=[welcome.strip(),guide.strip(),rules.strip(),training.strip(),responsibilities.strip(),support.strip()]
+        if any(not x for x in values[:4]) or any(len(x)>900 for x in values):return await interaction.response.send_message('Welcome, guide, rules and training are required. Each section must be at most 900 characters.',ephemeral=True)
+        gid=str(interaction.guild.id);service=self.bot.get_cog('StaffOnboarding')
+        async with service.guild_locks.setdefault(gid,asyncio.Lock()):
+            changed=await self.db.execute_changed('UPDATE staff_onboarding_roles SET welcome=?,guide=?,rules=?,training=?,responsibilities=?,support=? WHERE guild_id=? AND role_id=?',(*values,gid,str(role.id)))
+            if not changed:return await interaction.response.send_message('Configure this staff role first.',ephemeral=True)
+            await self.db.execute_changed("""UPDATE staff_onboarding_members SET resources_state='dirty',status=CASE WHEN status='completed' THEN 'accepted' ELSE status END,updated_at=?
+                WHERE guild_id=? AND role_id=? AND notebook_id IS NOT NULL AND resources_state='sent'""",(now_epoch(),gid,str(role.id)))
+            await service.event(gid,'resources_configured',actor_id=interaction.user.id,role_id=role.id)
+        await interaction.response.send_message('Resources saved. Existing bot-owned resource messages will be updated after privacy checks.',ephemeral=True)
+
+    @app_commands.command(name='enable',description='Enable or disable staff-role detection')
+    async def enable(self,interaction:discord.Interaction,enabled:bool):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can control onboarding.',ephemeral=True)
+        gid=str(interaction.guild.id);service=self.bot.get_cog('StaffOnboarding')
+        async with service.guild_locks.setdefault(gid,asyncio.Lock()):
+            settings=await self.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
+            if not settings:return await interaction.response.send_message('Configure onboarding channels first.',ephemeral=True)
+            roles=await self.db.fetchall('SELECT * FROM staff_onboarding_roles WHERE guild_id=?',(gid,))
+            if enabled and (not roles or any(not all(str(r[k]).strip() for k in ('welcome','guide','rules','training')) for r in roles)):
+                return await interaction.response.send_message('Configure at least one staff role and its required welcome, guide, rules and training first.',ephemeral=True)
+            if enabled and not settings['enabled']:
+                await self.db.execute_changed('UPDATE staff_onboarding_settings SET enabled=1,baseline_ready=0 WHERE guild_id=?',(gid,))
+            elif not enabled:await self.db.execute_changed('UPDATE staff_onboarding_settings SET enabled=0 WHERE guild_id=?',(gid,))
+            await service.event(gid,'enabled' if enabled else 'disabled',actor_id=interaction.user.id)
+        await interaction.response.send_message('Detection enabled. Existing staff are inventoried silently before new hires are announced.' if enabled else 'Detection disabled. Existing notebooks and records were not deleted.',ephemeral=True)
+
+    @app_commands.command(name='status',description='Inspect onboarding and unresolved operations')
+    async def status(self,interaction:discord.Interaction):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can inspect onboarding.',ephemeral=True)
+        gid=str(interaction.guild.id);settings=await self.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
+        if not settings:return await interaction.response.send_message('Onboarding is not configured.',ephemeral=True)
+        counts=await self.db.fetchall('SELECT status,COUNT(*) n FROM staff_onboarding_members WHERE guild_id=? GROUP BY status',(gid,))
+        triggers=await self.db.fetchall("SELECT state,COUNT(*) n FROM staff_onboarding_role_triggers WHERE guild_id=? AND state IN ('queued','active') GROUP BY state",(gid,))
+        errors=await self.db.fetchall("""SELECT user_id,status,last_error,thread_state,panel_state,notebook_state,resources_state
+            FROM staff_onboarding_members WHERE guild_id=? AND (last_error IS NOT NULL OR thread_state='uncertain'
+            OR panel_state='uncertain' OR notebook_state='uncertain' OR resources_state='uncertain') ORDER BY updated_at DESC LIMIT 10""",(gid,))
+        events=await self.db.fetchall("SELECT id,kind,delivery FROM staff_onboarding_events WHERE guild_id=? AND delivery IN ('pending','uncertain') ORDER BY id LIMIT 10",(gid,))
+        text=f"Detection: {'enabled' if settings['enabled'] else 'disabled'} · baseline {'ready' if settings['baseline_ready'] else 'pending'}\nPanel mode: {settings['panel_mode']} · channel: "+(f"<#{settings['panel_channel_id']}>" if settings['panel_channel_id'] else 'not configured')+'\n'+', '.join(f"{r['status']}: {r['n']}" for r in counts)
+        if triggers:text+='\nRole prompts: '+', '.join(f"{r['state']}: {r['n']}" for r in triggers)
+        if errors:text+='\nMember issues: '+'; '.join(f"{r['user_id']} ({r['status']}): {r['last_error'] or 'uncertain operation'} [thread {r['thread_state']}, panel {r['panel_state']}, notebook {r['notebook_state']}, resources {r['resources_state']}]" for r in errors)
+        if events:text+='\nUndelivered: '+', '.join(f"#{r['id']} {r['kind']} {r['delivery']}" for r in events)
+        await interaction.response.send_message(text[:1900],ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='admin',description='Restart, approve or cancel a member’s onboarding')
+    @app_commands.choices(action=[app_commands.Choice(name='Restart consent panel',value='restart'),app_commands.Choice(name='Approve and start onboarding',value='approve'),app_commands.Choice(name='Cancel onboarding',value='cancel')])
+    async def admin(self,interaction:discord.Interaction,member:discord.Member,action:app_commands.Choice[str]):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can manage onboarding.',ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        result=await self.bot.get_cog('StaffOnboarding').admin(interaction.guild,member,action.value,interaction.user.id)
+        await interaction.followup.send(result,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='task-add',description='Add a required or optional task for a configured role')
+    async def task_add(self,interaction:discord.Interaction,role:discord.Role,title:str,required:bool=True):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can configure tasks.',ephemeral=True)
+        if role.guild.id!=interaction.guild.id:return await interaction.response.send_message('Choose a role from this server.',ephemeral=True)
+        from core.onboarding_checklist import add_task
+        try:task=await add_task(self.db,interaction.guild.id,role.id,title,required,interaction.user.id)
+        except ValueError as exc:return await interaction.response.send_message(str(exc),ephemeral=True)
+        await interaction.response.send_message(f'Task #{task} added.' if task else 'Configure this onboarding trigger role first.',ephemeral=True)
+
+    @app_commands.command(name='task-remove',description='Retire a checklist task while preserving its history')
+    async def task_remove(self,interaction:discord.Interaction,task_id:int):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can configure tasks.',ephemeral=True)
+        from core.onboarding_checklist import remove_task
+        changed=await remove_task(self.db,interaction.guild.id,task_id,interaction.user.id)
+        await interaction.response.send_message('Task retired; history was retained.' if changed else 'Active task not found.',ephemeral=True)
+
+    @app_commands.command(name='progress',description='View your private onboarding checklist progress')
+    async def progress(self,interaction:discord.Interaction,page:app_commands.Range[int,1]=1):
+        if not interaction.guild or not isinstance(interaction.user,discord.Member):return await interaction.response.send_message('Server members only.',ephemeral=True)
+        from core.onboarding_checklist import progress
+        member,rows=await progress(self.db,interaction.guild.id,interaction.user.id)
+        if not member or not any(str(r.id)==member['role_id'] for r in interaction.user.roles):return await interaction.response.send_message('No active onboarding checklist for one of your current roles.',ephemeral=True)
+        pages=max(1,(len(rows)+7)//8)
+        if page>pages:return await interaction.response.send_message(f'Choose a page from 1 to {pages}.',ephemeral=True)
+        required=[r for r in rows if r['required']];done=sum(r['completed'] for r in required)
+        details='\n'.join(f"{'✓' if r['completed'] else '○'} #{r['id']} {'Required' if r['required'] else 'Optional'} — {r['title']}" for r in rows[(page-1)*8:page*8]) or 'No tasks configured.'
+        text=f"Checklist required tasks: {done}/{len(required)} · Page {page}/{pages}\nNotebook: {member['notebook_state']} · Resources: {member['resources_state']}\n\n{details}\n\nUse /onboarding task-check to update your own tasks. Checklist progress is tracked separately from notebook delivery."
+        await interaction.response.send_message(text,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='task-check',description='Mark one of your onboarding tasks done or not done')
+    async def task_check(self,interaction:discord.Interaction,task_id:int,completed:bool=True):
+        if not interaction.guild or not isinstance(interaction.user,discord.Member):return await interaction.response.send_message('Server members only.',ephemeral=True)
+        from core.onboarding_checklist import progress,set_progress
+        member,_=await progress(self.db,interaction.guild.id,interaction.user.id)
+        if not member or not any(str(r.id)==member['role_id'] for r in interaction.user.roles):return await interaction.response.send_message('No active onboarding checklist for one of your current roles.',ephemeral=True)
+        changed=await set_progress(self.db,interaction.guild.id,interaction.user.id,task_id,completed,interaction.user.id)
+        await interaction.response.send_message('Task updated.' if changed else 'Task not found in your current onboarding.',ephemeral=True)
+
+    @app_commands.command(name='task-override',description='Audit a manager override of a member checklist task')
+    async def task_override(self,interaction:discord.Interaction,member:discord.Member,task_id:int,completed:bool,reason:str):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can override tasks.',ephemeral=True)
+        if member.guild.id!=interaction.guild.id:return await interaction.response.send_message('Choose a member from this server.',ephemeral=True)
+        from core.onboarding_checklist import set_progress
+        try:changed=await set_progress(self.db,interaction.guild.id,member.id,task_id,completed,interaction.user.id,manager_override=True,reason=reason)
+        except ValueError as exc:return await interaction.response.send_message(str(exc),ephemeral=True)
+        await interaction.response.send_message('Override saved with an audit event.' if changed else 'Task or active onboarding record not found.',ephemeral=True)
+
+    @app_commands.command(name='resolve',description='Verify an uncertain onboarding thread, notebook or message')
+    @app_commands.choices(kind=[app_commands.Choice(name='Private onboarding thread',value='thread'),app_commands.Choice(name='Consent panel message',value='panel'),app_commands.Choice(name='Private notebook',value='notebook'),app_commands.Choice(name='Notebook resource message',value='resources')])
+    @app_commands.describe(object_id='ID of the found Discord object',confirm_missing='After inspecting Discord, confirm no matching object exists')
+    async def resolve(self,interaction:discord.Interaction,member:discord.User,kind:app_commands.Choice[str],object_id:str=None,confirm_missing:bool=False):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can resolve onboarding.',ephemeral=True)
+        if object_id and not object_id.isdigit():return await interaction.response.send_message('The object ID must be numeric.',ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        service=self.bot.get_cog('StaffOnboarding')
+        result=await service.resolve(interaction.guild,member,kind.value,int(object_id) if object_id else None,confirm_missing)
+        await service.event(interaction.guild.id,'admin_resolve_attempt',uid=member.id,actor_id=interaction.user.id,detail=kind.value)
+        await interaction.followup.send(result,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='resolve-part',description='Resolve an unconfirmed long-resource message')
+    @app_commands.choices(section=[app_commands.Choice(name=k.title(),value=k) for k in ('welcome','guide','rules','training','responsibilities','support')])
+    @app_commands.describe(part='One-based part number',message_id='ID of an existing matching bot message',confirm_missing='After inspecting all channel history, confirm that no matching message exists')
+    async def resolve_part(self,interaction:discord.Interaction,member:discord.User,section:app_commands.Choice[str],part:int,message_id:str=None,confirm_missing:bool=False):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can resolve onboarding.',ephemeral=True)
+        if message_id and not message_id.isdigit():return await interaction.response.send_message('Message ID must be numeric.',ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        service=self.bot.get_cog('StaffOnboarding')
+        result=await service.resolve_resource_part(interaction.guild,member,section.value,part,int(message_id) if message_id else None,confirm_missing)
+        await service.event(interaction.guild.id,'admin_resolve_part_attempt',uid=member.id,actor_id=interaction.user.id,detail=f'{section.value}:{part}')
+        await interaction.followup.send(result,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='delivery',description='Resolve an unconfirmed staff announcement or private notice')
+    async def delivery(self,interaction:discord.Interaction,event_id:int,message_id:str=None,confirm_missing:bool=False):
+        if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can resolve deliveries.',ephemeral=True)
+        if message_id and not message_id.isdigit():return await interaction.response.send_message('Message ID must be numeric.',ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        service=self.bot.get_cog('StaffOnboarding')
+        result=await service.resolve_event(interaction.guild,event_id,int(message_id) if message_id else None,confirm_missing)
+        await service.event(interaction.guild.id,'admin_delivery_resolve_attempt',actor_id=interaction.user.id,detail=str(event_id))
+        await interaction.followup.send(result,ephemeral=True)

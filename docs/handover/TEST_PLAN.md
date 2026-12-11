@@ -1,0 +1,67 @@
+# Acceptance and Regression Test Plan
+
+## Applications
+- Admin configures all four channels and reviewer/accepted roles.
+- Invalid channel type and cross-guild resource are rejected.
+- Admin creates, edits, reorders and previews questions.
+- Applicant submits a valid application.
+- Required answer validation works.
+- Closed applications reject new submissions.
+- Cooldown and resubmission rules work.
+- Application is persisted and receives a stable ID.
+- Pending review panel survives restart.
+- Unauthorised user cannot review.
+- Two reviewers act simultaneously; exactly one decision wins.
+- Accept assigns the configured role once and optionally starts onboarding.
+- Deny records reason and notifies applicant.
+- Request-more-information preserves the original application.
+- DM-closed and deleted-channel scenarios do not corrupt status.
+- Private answers are not visible to unauthorised roles.
+
+## Onboarding
+- Existing guild settings and resource text survive migration.
+- Old trigger roles still work.
+- `/onboarding` configuration panel exposes all existing capabilities.
+- Existing old command alias/transition behaves as documented.
+- Role-specific resources remain distinct.
+- Multipart resource delivery does not duplicate posts after restart.
+- Uncertain delivery remains blocked for reconciliation.
+- Progress and completion state persist across restart.
+- Missing channel/role permissions are clearly reported.
+- Deleted resource/channel is handled without losing member history.
+- Manual completion/restart/cancel is audited.
+
+## Strikes and appeals
+- Strike issue persists even if DM fails.
+- DM includes correct strike ID, reason, total and expiry.
+- Appeal references only a strike owned by the applicant in that guild.
+- Appeal goes only to verified private review channel.
+- Duplicate pending appeal is rejected or handled per config.
+- Unauthorised reviewer is rejected.
+- Accept removes the exact strike once and updates totals.
+- Deny leaves the strike active and unchanged.
+- Two reviewers cannot resolve the same appeal twice.
+- Restart during review does not leave an ambiguous partial state.
+- Appeal history and audit records are accurate.
+- DM failure does not reverse the decision.
+
+## Configuration
+- Fresh guild setup.
+- Partially configured guild setup.
+- Already configured guild setup.
+- Re-running setup creates no duplicates.
+- Existing settings and channel permissions are not silently overwritten.
+- Invalid channel IDs and deleted roles are detected.
+- Bot permission and role hierarchy blockers are detected.
+- Private-channel effective visibility is validated.
+- Feature readiness reflects operational checks, not merely non-empty IDs.
+- Setup can resume after restart.
+- Final report distinguishes ready, warning, blocked and optional items.
+
+## Regression
+- Existing tickets, giveaways, events, suggestions, moderation and staff directory continue to load.
+- Slash command registration succeeds.
+- Persistent views register without duplicate custom IDs.
+- Database migration works on a copy of existing data.
+- No secrets or private staff content appear in logs.
+- Run syntax checks, unit tests and integration tests; report exact commands/results.

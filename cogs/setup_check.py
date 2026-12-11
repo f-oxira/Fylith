@@ -1,0 +1,59 @@
+"""Read-only configuration health check; this is not a security audit."""
+import discord
+from core.checks import can_manage_exact_config, manager_plus_roles
+from core.config_store import load_config
+from cogs.ticket_categories import report_destination_safe
+from cogs.suggestions import review_channel_safe
+
+async def check_setup(cog, interaction):
+    guild=interaction.guild
+    if guild is None or not await can_manage_exact_config(cog.bot,interaction):
+        return await interaction.response.send_message('Only the configured Manager role or a server owner/administrator can inspect setup.',ephemeral=True)
+    await interaction.response.defer(ephemeral=True,thinking=True)
+    cfg=await load_config(cog.db,str(guild.id)); issues=[]; ok=[]
+    managers=manager_plus_roles(guild,cfg)
+    if not managers: issues.append('No valid Manager role configured in /config roles.')
+    else: ok.append(f'{len(managers)} Manager+ role(s), including higher roles.')
+    if not cfg['roles']['staff_team_role_ids']: issues.append('No Staff Team role configured.')
+    for key, ids in cfg['roles'].items():
+        for rid in ids:
+            try: role=guild.get_role(int(rid))
+            except (ValueError,TypeError): role=None
+            if role is None: issues.append(f'Missing role ID {rid} in {key}.')
+    if not cog.bot.intents.members: issues.append('Server Members intent is disabled in bot code.')
+    else: ok.append('Server Members intent requested; verify it is also enabled in the Developer Portal.')
+    if not guild.me or not guild.me.guild_permissions.manage_channels: issues.append('Bot lacks server-level Manage Channels.')
+    categories={}
+    for key in ('general_ticket_category_id','staff_report_category_id'):
+        value=cfg['channels'].get(key)
+        try: ch=guild.get_channel(int(value)) if value else None
+        except (ValueError,TypeError): ch=None
+        if not isinstance(ch,discord.CategoryChannel): issues.append(f'{key} is not configured or the category is missing.')
+        else: categories[key]=ch; ok.append(f'{key}: {ch.name}')
+    creation_log=cfg['channels'].get('ticket_created_log_channel_id')
+    if creation_log and str(creation_log)==str(cfg['channels'].get('ticket_log_channel_id')):
+        issues.append('Ticket creation and closure logs must use separate channels.')
+    winner_log=cfg['channels'].get('winner_ticket_log_channel_id')
+    if winner_log and str(winner_log)==str(cfg['channels'].get('giveaway_log_channel_id')):
+        issues.append('Winner ticket and giveaway logs must use separate channels.')
+    general=categories.get('general_ticket_category_id'); report=categories.get('staff_report_category_id')
+    if general and report and general.id==report.id: issues.append('Support and report categories must be separate.')
+    if report and not report_destination_safe(guild,report,cfg): issues.append('Report category is visible to everyone or a configured non-manager staff role, or is shared with support.')
+    for key in ('general_panel_channel_id','staff_panel_channel_id','ticket_log_channel_id','ticket_created_log_channel_id','giveaway_log_channel_id','winner_ticket_log_channel_id','transcript_channel_id','suggestions_channel_id','suggestions_review_channel_id'):
+        value=cfg['channels'].get(key)
+        try: channel=guild.get_channel(int(value)) if value else None
+        except (ValueError,TypeError): channel=None
+        if not isinstance(channel,discord.TextChannel):
+            issues.append(f'{key} is not configured or the channel is missing.')
+            continue
+        if guild.me:
+            permissions=channel.permissions_for(guild.me)
+            missing=[name for name in ('view_channel','send_messages','read_message_history','embed_links') if not getattr(permissions,name,False)]
+            if missing: issues.append(f'#{channel.name}: bot missing {", ".join(missing)}.')
+        if key == 'suggestions_review_channel_id' and not review_channel_safe(guild,channel,cfg): issues.append(f'#{channel.name} is not private to Manager+; review its permissions.')
+        if key in ('ticket_log_channel_id','ticket_created_log_channel_id','winner_ticket_log_channel_id','transcript_channel_id') and channel.permissions_for(guild.default_role).view_channel:
+            issues.append(f'#{channel.name} is visible to everyone; review sensitive ticket information.')
+    embed=discord.Embed(title='Bot setup check',description='Read-only checks. Manually review all roles, member-specific overwrites and log/transcript access; administrators bypass channel restrictions.',color=0xe67e22 if issues else 0x2ecc71)
+    embed.add_field(name='Needs attention',value=('\n'.join('• '+x for x in issues) or 'No issues found in these checks.')[:1024],inline=False)
+    embed.add_field(name='Checks passed',value=('\n'.join('• '+x for x in ok) or 'None.')[:1024],inline=False)
+    await interaction.followup.send(embed=embed,ephemeral=True)

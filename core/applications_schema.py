@@ -1,0 +1,38 @@
+"""Additive storage for the private staff-applications workflow."""
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS staff_app_settings (
+ guild_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
+ cooldown_seconds INTEGER NOT NULL DEFAULT 0, reviewer_role_ids TEXT NOT NULL DEFAULT '[]',
+ accepted_role_ids TEXT NOT NULL DEFAULT '[]', trigger_onboarding INTEGER NOT NULL DEFAULT 0,
+ panel_channel_id TEXT, review_channel_id TEXT, accepted_channel_id TEXT, denied_channel_id TEXT,
+ instructions TEXT NOT NULL DEFAULT '', panel_message_id TEXT
+);
+CREATE TABLE IF NOT EXISTS staff_app_questions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, position INTEGER NOT NULL,
+ label TEXT NOT NULL, required INTEGER NOT NULL DEFAULT 1, max_length INTEGER NOT NULL DEFAULT 1000,
+ style TEXT NOT NULL DEFAULT 'paragraph', active INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS staff_app_questions_guild ON staff_app_questions(guild_id,active,position,id);
+CREATE TABLE IF NOT EXISTS staff_applications (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, user_id TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'draft', questions TEXT NOT NULL, answers TEXT NOT NULL DEFAULT '{}',
+ created_at INTEGER NOT NULL, submitted_at INTEGER, updated_at INTEGER NOT NULL,
+ reviewer_id TEXT, decision_reason TEXT, decided_at INTEGER, information_request TEXT,
+ review_message_id TEXT, review_channel_id TEXT, archive_message_id TEXT, archive_channel_id TEXT,
+ applicant_dm_state TEXT NOT NULL DEFAULT 'none', decision_dm_state TEXT NOT NULL DEFAULT 'none',
+ role_apply_state TEXT NOT NULL DEFAULT 'none', role_apply_error TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS staff_app_single_open ON staff_applications(guild_id,user_id)
+ WHERE status IN ('draft','pending','information_requested');
+CREATE TABLE IF NOT EXISTS staff_app_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, application_id INTEGER NOT NULL,
+ actor_id TEXT NOT NULL, kind TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS staff_app_role_intents (
+ guild_id TEXT NOT NULL, application_id INTEGER NOT NULL, user_id TEXT NOT NULL, role_id TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'pending', updated_at INTEGER, error TEXT,
+ PRIMARY KEY(guild_id,application_id,role_id)
+);
+CREATE INDEX IF NOT EXISTS staff_app_role_intents_state ON staff_app_role_intents(guild_id,state,application_id);
+CREATE INDEX IF NOT EXISTS staff_applications_status ON staff_applications(guild_id,status,id);
+"""

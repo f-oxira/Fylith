@@ -1,0 +1,36 @@
+LOA SETUP AND USAGE — REPAIR EDITION
+
+1. Enable the privileged Server Members intent in the Discord Developer Portal and ensure the bot has that intent enabled. Back up and retain the bot's existing data folder and .env when updating.
+2. Configure staff, high-staff and manager role IDs using the bot's normal configuration. The bot's highest role must be above both LOA roles and the members whose role/nickname it must edit. Give the bot Manage Roles and Manage Nicknames. Discord does not allow the bot to edit the server owner or members at/above the bot's highest role.
+3. /loa review-channel #channel — private to Manager+, administrators and the bot. Bot needs View Channel, Send Messages and Embed Links. Reasons, member requests and reviewer comments belong here, not on the staff board.
+4. /loa decision-channel #channel — staff-visible board. @everyone must not see it; all current staff must be able to view it, and the bot needs View Channel, Send Messages and Embed Links. The bot checks member access, so its member cache/intent must be available.
+5. /loa role @ExistingLOARole — set an existing normal LOA role.
+6. /loa pending-role @ExistingPendingRole — set a different existing role for extensions awaiting review. Both role commands enforce hierarchy and safety; roles granting server/channel permissions require a Discord administrator to supply confirm_privileged:true, and dangerous roles are rejected.
+7. /loa panel #channel — post the application button. Staff may also use /loa apply. A member may have only one open application or LOA.
+
+Dates are inclusive UTC calendar dates. An initial pending application has no markers. Once accepted, the nickname gets " [LOA]" immediately; the normal LOA role is added during the approved start/end dates. Managers review through the review message buttons or /loa review; the member can use /loa status and /loa request.
+
+An extension request immediately adds the pending role and switches the nickname suffix to " [PENDING]". The normal LOA role stays through the original end date and is removed afterward while the extension remains pending. Approval removes the pending role and returns the LOA markers as appropriate for the extended dates. Denial before the original end resumes the existing LOA; denial after it ends the LOA and cleans both markers. /loa end @member may also end a pending extension. The new end date must be after the original end and not before the current UTC date.
+
+When an LOA ends, its role and suffix are cleaned up, then a reason-free ending notice is sent to the decisions channel. Decision notices retry when that channel is unavailable. /loa automation lists role/nickname issues privately for managers; /loa resolve-automation clears tracking only after manual review and when there is no continuing accepted/pending-extension LOA.
+
+Update caution: if old data contains multiple open LOAs for a member, the newest is retained and older records are marked Ended and the member DMed. Records are not deleted. Old staff-board posts are not rewritten and may still contain reviewer comments posted by previous versions. If Discord accepted a message before a crash, a retry may duplicate it. DM delivery, Discord permissions, rate limits, hierarchy, outages and nickname length are outside the bot's control. Check /loa automation and the bot console if something fails.
+
+Use /loa list to post a public, reason-free snapshot of active leaves, or /loa records for the previous private filtered history. Dates are inclusive; the listed expected return is the following UTC day. Posted lists are tracked and refreshed when LOAs change and during restart recovery; pagination refreshes its data. If Discord blocks an edit, the bot retries; rerun /loa list if a message is stale.
+
+/config requires an exact configured Manager role, Discord administrator permission, or server ownership. Operator status alone does not grant configuration access. Other Manager+ systems retain their own hierarchy rules.
+
+See REPAIR-REPORT.txt for migration, backup and test details. No live Discord test was performed.
+
+8. Troubleshooting role and nickname automation
+   - The normal LOA role is intentionally applied only when the approved start date is reached (UTC). An approved future LOA gets the nickname marker immediately, but not the role until its start date.
+   - The bot needs Manage Roles and its highest role must be above the configured LOA role.
+   - The bot needs Manage Nicknames and its highest role must be above the member's highest role. Discord will not let the bot change the server owner's nickname.
+   - Nicknames must fit Discord's 32-character limit after adding " [LOA]" or " [PENDING]".
+   - Use /loa automation to see the exact current failure reason. The automation retries failed changes automatically; do not clear tracking with /loa resolve-automation until the Discord role/nickname has been checked manually.
+
+9. Resetting LOA records (Manager+ / Discord administrator / server owner)
+   - /loa user reset user:@Member removes all of that person's LOA application history in the current server, including upcoming or pending records. /loa reset all removes all members' LOA application history in the current server. Other servers are unaffected.
+   - Both open a private, two-minute, single-use confirmation that only the initiating manager can confirm; permissions are checked again. The bot creates a private SQLite backup in DATA_DIR/backups before deleting anything. A backup failure aborts the reset.
+   - Pending decision and reminder records associated with deleted applications are removed. The bot attempts role and nickname cleanup and retains the minimum automation state for retry if Discord refuses. Check the reset response and /loa automation; Discord changes cannot be guaranteed. Configured LOA channels/roles and existing Discord review/board messages are kept. Old messages and backups can therefore still contain deleted information. Secure backups and review those messages if privacy is a concern.
+   - Removing an upcoming approved LOA with /loa user reset lets that person submit a fresh application; it deletes their entire LOA history, not just one record. A reset cannot be undone in Discord; restoring a full database backup also restores other data to the backup point.

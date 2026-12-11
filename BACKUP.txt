@@ -1,0 +1,20 @@
+BACKUP AND RESTORE — LOCAL DISCORD BOT DATA
+
+The running bot stores its SQLite database and transcripts locally in the DATA_DIR folder (default: data). Google Drive source files do not automatically back up runtime data.
+
+BACK UP
+1. Stop the bot cleanly with Ctrl+C and wait for it to exit. Never copy the database while a bot process is using it; SQLite may have WAL files.
+2. Copy the entire data folder, including bot.sqlite3, any SQLite -wal/-shm files, and the transcripts subfolder, to a separate secure location. If DATA_DIR is set in .env, back up that folder instead.
+3. Separately back up .env; it contains the bot token. Treat it as a secret. Do not post or share the token or backup archive. Restrict backup access because transcripts and suggestions may contain sensitive information.
+4. Keep dated backups, and periodically test restoring one to a separate, non-public environment. Do not start two bots with the same token/database at once.
+
+RESTORE
+1. Stop all bot processes and make a fresh copy of the current data before replacing anything.
+2. Restore the complete backed-up data folder to the same DATA_DIR path. Restore .env separately if needed; verify its token and DATA_DIR setting.
+3. Start the bot with py bot.py. Check the console, /config check, a test ticket and stored data. Automatic timers may process items that became due while the bot was offline.
+
+This is manual guidance; the bot does not automatically copy its runtime data to Google Drive or make scheduled backups. On the first LOA repair migration only, it also makes an SQLite online backup under DATA_DIR/backups before changing the database. This is not a backup of transcripts or .env and is not a substitute for a full manual backup. Secure that folder because it contains private data.
+
+Before every confirmed /loa reset all or /loa user reset, the bot additionally creates an integrity-checked SQLite online backup under DATA_DIR/backups/bot-before-loa-reset-*.sqlite3. This contains private data and is not a backup of .env or transcripts. A reset is aborted if the backup cannot be created. Retain or delete old backups according to your privacy and retention policy; records deleted from the live database remain in existing backups.
+
+From v28.17, before an existing ticket transcript is replaced, its previous content is copied to a restricted ticket-<id>-previous-*.txt file under DATA_DIR/transcripts. Preserve those files in backups too; attachments referenced by URLs are not themselves archived.

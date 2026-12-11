@@ -1,0 +1,24 @@
+REPAIR EDITION OVERRIDE: /config, including setup/check, buttons and modals: exact configured Manager role OR actual Discord administrator OR server owner. Operator status alone and an unconfigured higher role alone are not grants. Discord command visibility is separate from these runtime checks. Other command policies described below remain independent.
+
+Permission review — working notes (offline only)
+
+These are enforced by the bot, subject to the Discord caveats below:
+- /config and settings pages, /tickets category, /ticket ping, and suggestion channel settings: Manager+ or Discord administrator/server owner. Operators also pass the shared non-LOA permission helper.
+- /staff lb, /staffstats, /weekly reset, /admin activity adjustments, /stafflist posting/configuration: Manager+ or Discord administrator/server owner; shared helper recognizes operators.
+- Ticket and giveaway blacklist management: High Staff+ (hierarchy) or Discord administrator/server owner; shared helper recognizes operators.
+- Support ticket management: configured staff roles or higher, with confidential reports restricted to Manager+. Unclaim: claimant or Manager+.
+- /close and /closerequest: authorised ticket staff, with confidential reports restricted to Manager+. A request still schedules automatic closure after 24 hours. Legacy creator-close buttons are denied.
+- Giveaway create, end and reroll use the configured giveaway roles; Manager+ and administrators qualify.
+- Suggestions: members submit/vote; Manager+ reviews.
+- /adminlog setup: server owner or configured operator only.
+- LOA: members access only their own applications; Manager+ and Discord administrators may view/review others. Operator status alone does not confer access.
+
+Tests cover representative tiers and selected command handlers, but not every command or component callback. Discord may show names of slash commands to users who cannot execute them, especially within mixed-permission command groups. Discord Integrations command permissions and channel permissions are separate from the bot's checks; Discord administrators bypass channel restrictions. Operators cannot invoke a slash command that Discord itself prevents them from seeing/invoking. Test with real roles and accounts before relying on these restrictions.
+
+V28.3 additional offline review:
+- /su responses are ephemeral and dismissible; the operator allowlist is checked on every dashboard/dismiss interaction. /su remains visible at Discord's command level because Discord cannot hide a command by a private bot operator-ID list. Unauthorized invocation gets a private denial. Server Integrations overrides can hide commands but may also hide them from operators; administrators bypass Discord restrictions. .su is a prefix command and cannot be ephemeral; it retains DM responses.
+- /ticket reopen requires High Staff+; confidential staff reports require Manager+. Reopening restores saved pre-close overwrites; older tickets lack snapshots and cannot be restored automatically. /ticket cancel-close uses ticket-specific closing permissions and a lock shared with the close worker.
+- Winner ticket unclaim no longer restores the legacy snapshot that would grant ordinary staff write access; winner re-claim is restricted to host or High Staff+. Normal staff cannot gain winner-ticket write access via /ticket add. Closed winner tickets keep ordinary staff read-only and include hierarchical High Staff+.
+- /gw create and scheduled start require configured giveaway creator/manager roles or Manager+/administrator/owner/operator, not the general staff role alone. The host's access is checked again before posting. Host or Manager+ may cancel pending schedules; only Manager+ can resolve an uncertain posting.
+- LOA preview is private and applicant-bound; submission rechecks staff status. End reminders contain no reason and the review channel is checked for privacy at delivery.
+These checks are offline and do not guarantee live Discord visibility, permission state, concurrent actions across processes, or later role/channel changes.
