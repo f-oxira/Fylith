@@ -449,7 +449,7 @@ class Applications(commands.Cog):
             return None, 'The configured review channel is not verifiably private to authorised reviewers/managers, or the bot lacks access.'
         return channel, None
 
-    async def _archive_channel(self, guild: discord.Guild, channel_id):
+    async def _archive_channel(self, guild: discord.Guild, channel_id, settings):
         if not channel_id:
             return None, 'Archive channel is not configured.'
         channel = guild.get_channel(int(channel_id))
@@ -460,9 +460,9 @@ class Applications(commands.Cog):
                 channel = None
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild.id:
             return None, 'Archive channel was not found.'
-        perms = channel.permissions_for(guild.me) if guild.me else None
-        if not perms or not (perms.view_channel and perms.send_messages and perms.embed_links):
-            return None, 'Bot lacks access to the archive channel.'
+        cfg = await load_config(self.db, str(guild.id))
+        if not await safe_review_channel(guild, channel, cfg, settings):
+            return None, 'Archive channel privacy or bot access could not be verified.'
         return channel, None
 
     async def _dm_user(self, user_id: int, *, embed: discord.Embed = None, content: str = None):
@@ -526,24 +526,10 @@ class Applications(commands.Cog):
         perms = channel.permissions_for(guild.me) if guild.me else None
         if not perms or not (perms.view_channel and perms.send_messages and perms.embed_links):
             return False, 'I need View Channel, Send Messages, and Embed Links in that panel channel.'
-        embed = panel_embed(guild.name, settings.get('instructions') or '')
-        view = ApplicationApplyView(self.bot, guild.id)
-        # delete old panel message if it was in a different channel or exists
-        old_id = settings.get('panel_message_id')
-        old_channel_id = settings.get('panel_channel_id')
-        if old_id and old_channel_id:
-            try:
-                old_channel = guild.get_channel(int(old_channel_id)) or await guild.fetch_channel(int(old_channel_id))
-                if isinstance(old_channel, discord.TextChannel):
-                    old_msg = await old_channel.fetch_message(int(old_id))
-                    await old_msg.delete()
-            except Exception:
-                # best-effort cleanup; stale message is not fatal
-                pass
-        msg = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
-        await apps.set_settings(self.db, guild.id, panel_channel_id=str(channel.id), panel_message_id=str(msg.id))
-        self.bot.add_view(ApplicationApplyView(self.bot, guild.id))
-        return True, f'Application panel posted in {channel.mention}.'
+        # Without a durable send reservation, retrying an ambiguous send could
+        # create duplicates. Do not delete existing panels or post replacements
+        # until the operation has a safe recovery path.
+        return False, 'Panel posting is unavailable until durable delivery and recovery are implemented.'
 
     async def start_or_resume(self, interaction: discord.Interaction):
         guild = interaction.guild
@@ -645,12 +631,16 @@ class Applications(commands.Cog):
         app = await apps.get_application(self.db, interaction.guild.id, application_id)
         if not app:
             return False
-        # if invoked from a review message button, ensure it's the right message
-        if interaction.message and app.get('review_message_id'):
-            if str(interaction.message.id) != str(app.get('review_message_id')):
+        # A copied or stale component must never authorize a decision. Modal
+        # submissions can carry the originating message, while slash commands
+        # have no message and are still restricted to the configured channel.
+        if interaction.message:
+            if not app.get('review_message_id') or str(interaction.message.id) != str(app['review_message_id']):
                 return False
-        # ensure review channel is still verifiably private
         channel = interaction.channel
+        if not channel or str(channel.id) != str(settings.get('review_channel_id')):
+            return False
+        # Recheck effective privacy on every interaction, not just at setup.
         cfg = await load_config(self.db, str(interaction.guild.id))
         if isinstance(channel, discord.TextChannel):
             if not await safe_review_channel(interaction.guild, channel, cfg, settings):
@@ -670,7 +660,9 @@ class Applications(commands.Cog):
                 channel = await guild.fetch_channel(int(ch_id))
             except Exception:
                 return False
-        if not isinstance(channel, discord.TextChannel):
+        settings = await apps.ensure_settings(self.db, guild.id)
+        cfg = await load_config(self.db, str(guild.id))
+        if not await safe_review_channel(guild, channel, cfg, settings):
             return False
         try:
             msg = await channel.fetch_message(int(msg_id))
@@ -684,7 +676,7 @@ class Applications(commands.Cog):
         target_id = settings.get('accepted_channel_id') if app.get('status') == 'accepted' else settings.get('denied_channel_id')
         if not target_id:
             return False, 'No archive channel configured.'
-        channel, err = await self._archive_channel(guild, target_id)
+        channel, err = await self._archive_channel(guild, target_id, settings)
         if channel is None:
             return False, err
         # archive should not mention anyone
