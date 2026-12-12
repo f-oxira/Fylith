@@ -917,17 +917,37 @@ class Applications(commands.Cog):
         await self._respond(interaction, msg)
 
     async def _maybe_trigger_onboarding(self, guild: discord.Guild, user_id: int, application_id: int):
-        """Best-effort: if onboarding cog is available and member has a configured trigger role, do nothing special here.
-        The acceptance itself can grant roles which may trigger onboarding via the normal role-trigger path.
-        If no roles are configured, this is only a recorded note.
-        """
-        # We intentionally do not invent a separate onboarding trigger mechanism; role assignment
-        # is the canonical trigger. Record the integration event for auditability.
+        """Feed an accepted member to the existing role-trigger onboarding service."""
+        async def audit(kind):
+            await self.db.execute('INSERT INTO staff_app_events(guild_id,application_id,actor_id,kind,created_at) VALUES(?,?,?,?,?)',
+                                  (str(guild.id), int(application_id), str(user_id), kind, now_epoch()))
+        service=self.bot.get_cog('StaffOnboarding')
+        if service is None:
+            await audit('onboarding_trigger_unavailable')
+            return
+        settings=await self.db.fetchone('SELECT enabled,baseline_ready FROM staff_onboarding_settings WHERE guild_id=?',(str(guild.id),))
+        if not settings or not settings['enabled'] or not settings['baseline_ready']:
+            await audit('onboarding_trigger_not_ready')
+            return
         try:
-            await self.db.execute("INSERT INTO staff_app_events(guild_id,application_id,actor_id,kind,created_at) VALUES(?,?,?,?,?)",
-                                  (str(guild.id), int(application_id), str(user_id), 'onboarding_trigger_requested', now_epoch()))
+            member=await guild.fetch_member(int(user_id))
+        except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError):
+            await audit('onboarding_trigger_member_unavailable')
+            return
+        from core.staff_onboarding import choose_staff_role
+        roles=await self.db.fetchall('SELECT role_id FROM staff_onboarding_roles WHERE guild_id=?',(str(guild.id),))
+        chosen=choose_staff_role(member,roles)
+        if not chosen:
+            await audit('onboarding_trigger_no_matching_role')
+            return
+        try:
+            await service.observe(guild,member)
         except Exception:
-            pass
+            log.exception('Application onboarding trigger failed for guild %s application %s',guild.id,application_id)
+            await audit('onboarding_trigger_failed')
+            return
+        await self.db.execute('INSERT INTO staff_app_events(guild_id,application_id,actor_id,kind,created_at) VALUES(?,?,?,?,?)',
+                              (str(guild.id),int(application_id),str(user_id),'onboarding_trigger_processed',now_epoch()))
 
     async def apply_role_intents_for_application(self, guild: discord.Guild, application_id: int, *, retry_failed=False) -> str:
         lock = self._role_locks.setdefault((str(guild.id), int(application_id)), asyncio.Lock())

@@ -13,6 +13,7 @@
 - Unauthorised user cannot review.
 - Two reviewers act simultaneously; exactly one decision wins.
 - Accept assigns the configured role once and optionally starts onboarding.
+- Optional onboarding integration fetches current membership, requires onboarding enabled/baselined and a matching configured trigger role, then dispatches through the existing onboarding service; unavailable/not-ready cases are audited without exposing application content.
 - Deny records reason and notifies applicant.
 - Request-more-information preserves the original application.
 - DM-closed and deleted-channel scenarios do not corrupt status.
