@@ -17,6 +17,26 @@ async def db(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_open_readiness_blocks_incomplete_setup(db):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from cogs.applications import Applications, ApplicationsGroup
+
+    await applications.ensure_settings(db, 1)
+    bot = SimpleNamespace(db=db, get_cog=lambda name: service, user=SimpleNamespace(id=55))
+    service = Applications(bot)
+    service._safe_review_channel = AsyncMock(return_value=(None, 'Review channel is not configured.'))
+    group = ApplicationsGroup(bot)
+    guild = SimpleNamespace(id=1, get_channel=lambda _: None, fetch_channel=AsyncMock())
+    blockers = await group._application_open_blockers(guild)
+    assert any('reviewer roles' in item.lower() for item in blockers)
+    assert any('question' in item.lower() for item in blockers)
+    assert any('panel channel' in item.lower() for item in blockers)
+    assert any('accepted' in item.lower() and 'archive' in item.lower() for item in blockers)
+    assert any('denied' in item.lower() and 'archive' in item.lower() for item in blockers)
+
+
+@pytest.mark.asyncio
 async def test_concurrent_reservation_and_persistent_resolution(db):
     await applications.ensure_settings(db, 1)
     results = await asyncio.gather(*(delivery.reserve_panel(db, 1, 22, i) for i in range(10)))

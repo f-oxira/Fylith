@@ -1313,12 +1313,53 @@ class ApplicationsGroup(app_commands.Group):
         await apps.set_settings(self.bot.db, guild.id, **updates)
         await interaction.response.send_message('Application settings updated. Use /applications config to review readiness and /applications panel to post the panel.', ephemeral=True)
 
-    @app_commands.command(name='open', description='Open staff applications')
+    async def _application_open_blockers(self,guild):
+        settings=await apps.ensure_settings(self.bot.db,guild.id)
+        service=self.bot.get_cog('Applications')
+        if service is None:return ['Applications service is unavailable.']
+        blockers=service._config_issues(guild,settings)
+        if not settings.get('accepted_channel_id'):
+            blockers.append('Configure a private accepted-application archive channel.')
+        else:
+            _,archive_error=await service._archive_channel(guild,settings.get('accepted_channel_id'),settings)
+            if archive_error:blockers.append('Accepted-application archive: '+archive_error)
+        if not settings.get('denied_channel_id'):
+            blockers.append('Configure a private denied-application archive channel.')
+        else:
+            _,archive_error=await service._archive_channel(guild,settings.get('denied_channel_id'),settings)
+            if archive_error:blockers.append('Denied-application archive: '+archive_error)
+        if not await apps.list_questions(self.bot.db,guild.id,active_only=True):
+            blockers.append('Configure at least one active application question.')
+        review,review_error=await service._safe_review_channel(guild,settings)
+        if review is None:blockers.append(review_error or 'Review channel privacy/access could not be verified.')
+        panel=None
+        if settings.get('panel_channel_id'):
+            panel=guild.get_channel(int(settings['panel_channel_id']))
+            if panel is None:
+                try:panel=await guild.fetch_channel(int(settings['panel_channel_id']))
+                except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError,ValueError,TypeError):panel=None
+        if not isinstance(panel,discord.TextChannel) or panel.guild.id!=guild.id:
+            blockers.append('Configure a valid panel channel.')
+        elif not settings.get('panel_message_id'):
+            blockers.append('Post the application panel before opening submissions.')
+        else:
+            try:message=await panel.fetch_message(int(settings['panel_message_id']))
+            except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError,ValueError,TypeError):message=None
+            if message is None or not self.bot.user or message.author.id!=self.bot.user.id or not message.components:
+                blockers.append('The configured application panel message is missing, not bot-owned, or has no active controls; recover or post it before opening.')
+        return list(dict.fromkeys(blockers))
+
+    @app_commands.command(name='open', description='Open staff applications after readiness checks')
     async def open_cmd(self, interaction: discord.Interaction):
         if not await self._manager_only(interaction):
             return
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        blockers=await self._application_open_blockers(interaction.guild)
+        if blockers:
+            text='Applications remain closed until these blockers are fixed:\n'+'\n'.join('• '+item for item in blockers)
+            return await interaction.followup.send(text[:1900],ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
         await apps.set_settings(self.bot.db, interaction.guild.id, enabled=True)
-        await interaction.response.send_message('Staff applications are now open (if the panel and questions are configured).', ephemeral=True)
+        await interaction.followup.send('Application submissions are open. Closing them later will not remove saved applications or posted messages.', ephemeral=True)
 
     @app_commands.command(name='close', description='Close staff applications')
     async def close_cmd(self, interaction: discord.Interaction):
