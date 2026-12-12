@@ -35,4 +35,12 @@ CREATE TABLE IF NOT EXISTS staff_app_role_intents (
 );
 CREATE INDEX IF NOT EXISTS staff_app_role_intents_state ON staff_app_role_intents(guild_id,state,application_id);
 CREATE INDEX IF NOT EXISTS staff_applications_status ON staff_applications(guild_id,status,id);
+CREATE TABLE IF NOT EXISTS staff_app_message_intents (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, kind TEXT NOT NULL,
+ subject_id TEXT NOT NULL, destination_id TEXT NOT NULL, marker TEXT NOT NULL UNIQUE,
+ state TEXT NOT NULL CHECK(state IN ('sending','uncertain','sent','missing')),
+ message_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+ actor_id TEXT NOT NULL, resolved_by TEXT, resolution TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS staff_app_message_active ON staff_app_message_intents(guild_id,kind,subject_id) WHERE state != 'missing';
 """

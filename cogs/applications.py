@@ -290,6 +290,9 @@ class ApplicationApplyView(SafeView):
             return await interaction.response.send_message('Applications can only be used in a server.', ephemeral=True)
         if interaction.guild.id != self.guild_id:
             return await interaction.response.send_message('This panel is not for this server.', ephemeral=True)
+        settings = await apps.get_settings(self.bot.db, self.guild_id)
+        if not settings or not interaction.message or str(interaction.message.id) != str(settings.get('panel_message_id')) or str(interaction.channel_id) != str(settings.get('panel_channel_id')):
+            return await interaction.response.send_message('This panel is not currently active. Please contact a manager.', ephemeral=True)
         service = self.bot.get_cog('Applications')
         if service is None:
             return await interaction.response.send_message('Application service is unavailable.', ephemeral=True)
@@ -401,6 +404,7 @@ class Applications(commands.Cog):
         self.bot = bot
         self.db = bot.db
         self._role_task: asyncio.Task | None = None
+        self._panel_locks = {}
 
     async def _respond(self, interaction: discord.Interaction, message: str, **kwargs):
         kwargs.setdefault('ephemeral', True)
@@ -413,7 +417,7 @@ class Applications(commands.Cog):
         settings_rows = await self.db.fetchall('SELECT guild_id, panel_message_id FROM staff_app_settings WHERE panel_message_id IS NOT NULL')
         for row in settings_rows:
             try:
-                self.bot.add_view(ApplicationApplyView(self.bot, int(row['guild_id'])))
+                self.bot.add_view(ApplicationApplyView(self.bot, int(row['guild_id'])), message_id=int(row['panel_message_id']))
             except Exception:
                 log.exception('Failed to register application panel view for guild %s', row['guild_id'])
         pending = await self.db.fetchall("SELECT guild_id,id,review_message_id FROM staff_applications WHERE status='pending' AND review_message_id IS NOT NULL")
@@ -526,10 +530,67 @@ class Applications(commands.Cog):
         perms = channel.permissions_for(guild.me) if guild.me else None
         if not perms or not (perms.view_channel and perms.send_messages and perms.embed_links):
             return False, 'I need View Channel, Send Messages, and Embed Links in that panel channel.'
-        # Without a durable send reservation, retrying an ambiguous send could
-        # create duplicates. Do not delete existing panels or post replacements
-        # until the operation has a safe recovery path.
-        return False, 'Panel posting is unavailable until durable delivery and recovery are implemented.'
+        from core.application_delivery import reserve_panel, mark_uncertain, record_panel
+        async with self._panel_locks.setdefault(str(guild.id), asyncio.Lock()):
+            intent = await reserve_panel(self.db, guild.id, channel.id, actor_id)
+            if not intent:
+                return False, 'A panel is already configured, settings changed, or a send needs review. No message was posted.'
+            embed = panel_embed(guild.name, settings.get('instructions') or '')
+            embed.set_footer(text=intent['marker'])
+            view = ApplicationApplyView(self.bot, guild.id)
+            try:
+                message = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                await mark_uncertain(self.db, guild.id, intent['id'])
+                log.exception('Application panel send unconfirmed for guild %s', guild.id)
+                return False, 'Panel send unconfirmed. Inspect the channel and use /applications resolve-panel; do not blindly retry.'
+            try:
+                saved = await record_panel(self.db, guild.id, intent['id'], channel.id, message.id)
+            except Exception:
+                log.exception('Application panel sent but recording failed for guild %s', guild.id)
+                return False, 'Panel was sent but saving failed. Inspect the channel and use /applications resolve-panel.'
+            if not saved:
+                return False, 'Panel was sent but configuration changed. Inspect the channel and resolve the recorded operation.'
+            self.bot.add_view(view, message_id=message.id)
+            return True, f'Application panel posted in {channel.mention}. Existing messages were not deleted.'
+
+    async def resolve_panel(self, guild, actor_id, *, message_id=None, confirm_missing=False, confirm_interrupted=False):
+        """Reconcile only after a manager explicitly inspects the destination."""
+        from core.application_delivery import record_panel, confirm_panel_missing
+        if bool(message_id) == bool(confirm_missing):
+            return 'Provide a message ID or confirm missing, not both.'
+        async with self._panel_locks.setdefault(str(guild.id), asyncio.Lock()):
+            intent = await self.db.fetchone("SELECT * FROM staff_app_message_intents WHERE guild_id=? AND kind='panel' AND subject_id='panel' AND state IN ('sending','uncertain')", (str(guild.id),))
+            if not intent:
+                return 'There is no unresolved panel operation.'
+            if intent['state'] == 'sending' and not confirm_interrupted:
+                return 'The send may still be running. After stopping all other bot instances and restarting, explicitly confirm the interrupted operation.'
+            try:
+                channel = await guild.fetch_channel(int(intent['destination_id']))
+                if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild.id or not guild.me:
+                    return 'Cannot verify the original channel; nothing changed.'
+                permissions = channel.permissions_for(guild.me)
+                if not permissions.view_channel or not permissions.read_message_history:
+                    return 'I need access to the original channel and its history; nothing changed.'
+                if confirm_missing:
+                    if intent['message_id']:
+                        return 'A message ID is recorded. Inspect that message instead.'
+                    async for message in channel.history(limit=None):
+                        if message.author.id == self.bot.user.id and any(e.footer and e.footer.text == intent['marker'] for e in message.embeds):
+                            return 'A matching panel exists. Inspect it and provide its message ID.'
+                    changed = await confirm_panel_missing(self.db, guild.id, intent['id'], actor_id)
+                    return 'After inspection, the missing operation was recorded. A new panel may now be posted.' if changed else 'The operation changed; inspect again.'
+                if not str(message_id).isdigit():
+                    return 'Provide a numeric message ID.'
+                message = await channel.fetch_message(int(message_id))
+                if message.author.id != self.bot.user.id or not any(e.footer and e.footer.text == intent['marker'] for e in message.embeds):
+                    return 'That is not the expected bot-owned panel message.'
+                if not await record_panel(self.db, guild.id, intent['id'], channel.id, message.id, resolver_id=actor_id):
+                    return 'Configuration conflicts with the recorded operation; nothing was replaced.'
+                self.bot.add_view(ApplicationApplyView(self.bot, guild.id), message_id=message.id)
+                return 'Verified panel recorded without changing or deleting any messages.'
+            except (discord.HTTPException, discord.ClientException, asyncio.TimeoutError, ValueError, TypeError):
+                return 'Could not verify the original channel and message history; nothing changed.'
 
     async def start_or_resume(self, interaction: discord.Interaction):
         guild = interaction.guild
@@ -1142,6 +1203,18 @@ class ApplicationsGroup(app_commands.Group):
         await interaction.response.defer(ephemeral=True, thinking=True)
         ok, msg = await service.post_panel(guild, target, interaction.user.id)
         await interaction.followup.send(msg, ephemeral=True)
+
+    @app_commands.command(name='resolve-panel', description='Review an unconfirmed application panel send')
+    @app_commands.describe(message_id='ID of the matching bot panel after inspection', confirm_missing='Confirm you inspected the channel and the panel is missing', confirm_interrupted='Confirm all other bot instances are stopped and this send was interrupted')
+    async def resolve_panel_cmd(self, interaction: discord.Interaction, message_id: str = None, confirm_missing: bool = False, confirm_interrupted: bool = False):
+        if not await self._manager_only(interaction):
+            return
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.response.send_message('Application service unavailable.', ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await service.resolve_panel(interaction.guild, interaction.user.id, message_id=message_id, confirm_missing=confirm_missing, confirm_interrupted=confirm_interrupted)
+        await interaction.followup.send(result, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name='view', description='View a staff application (private)')
     async def view(self, interaction: discord.Interaction, application_id: int):

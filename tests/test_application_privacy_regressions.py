@@ -37,14 +37,15 @@ async def test_review_edit_does_not_send_answers_when_channel_now_unsafe():
 async def test_panel_post_does_not_delete_or_send_without_delivery_recovery():
     service = Applications(SimpleNamespace(db=object()))
     permissions = SimpleNamespace(view_channel=True, send_messages=True, embed_links=True)
-    channel = SimpleNamespace(guild=SimpleNamespace(id=1), permissions_for=lambda _: permissions,
+    channel = SimpleNamespace(id=22, guild=SimpleNamespace(id=1), permissions_for=lambda _: permissions,
                               send=AsyncMock())
     guild = SimpleNamespace(id=1, me=object())
     with patch('cogs.applications.discord.TextChannel', type(channel)), \
-         patch('cogs.applications.apps.ensure_settings', new=AsyncMock(return_value={'panel_message_id': '42'})):
+         patch('cogs.applications.apps.ensure_settings', new=AsyncMock(return_value={'panel_message_id': '42'})), \
+         patch('core.application_delivery.reserve_panel', new=AsyncMock(return_value=None)):
         ok, message = await service.post_panel(guild, channel, 5)
     assert not ok
-    assert 'recovery' in message
+    assert 'already configured' in message
     channel.send.assert_not_awaited()
 
 
