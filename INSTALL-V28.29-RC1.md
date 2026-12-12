@@ -11,7 +11,7 @@ This is an installable source release candidate for testing. It is **not a produ
 
 ## Fresh staging install
 
-1. Download the attached `core-bot-v28.29-rc1.zip` from the private GitHub prerelease and unpack it. Alternatively, use the repository's release source archive.
+1. Open the private GitHub prerelease and download its generated **Source code (zip)** archive, then unpack it. This contains the exact tagged source, including this installation guide; no custom binary or asset download is required.
 2. From the extracted project directory:
 
    ```sh
