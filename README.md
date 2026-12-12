@@ -4,7 +4,7 @@
 
 1. Set Manager roles.
 2. `/config aio` — full channel and default setup for all features.
-3. `/mainconfig` — single panel with access to every config area (tickets, roles, channels, applications, onboarding, LOA, health, strikes, AIO, etc.).
+3. `/mainconfig` — single panel with access to every config area.
 4. `/applications config` — view current applications settings and questions.
 
 ## Main commands
@@ -15,8 +15,9 @@
 
 ## Notes
 
-- Applications now has config viewing.
-- Help pages (`.su help` and `/staff help`) are sectioned and more readable.
+- Applications config viewing and questions list available.
+- Help pages sectioned and readable.
+- Small cleanups: cleaner imports and answer validation.
 - Keep tokens and databases private.
 
-Full source: Google Drive `Discord` folder, `core-bot-mainconfig.zip`.
+Full source: Google Drive `Discord` folder, `core-bot-latest.zip`.
