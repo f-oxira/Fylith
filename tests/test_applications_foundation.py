@@ -45,6 +45,24 @@ class ApplicationStorageTests(unittest.IsolatedAsyncioTestCase):
         intents=await self.db.fetchall('SELECT * FROM staff_app_role_intents WHERE application_id=?',(aid,))
         self.assertEqual(len(intents),1 if row['status']=='accepted' else 0)
         if intents:self.assertEqual(intents[0]['state'],'pending')
+    async def test_departure_policy_retains_by_default_or_closes_without_deleting_content(self):
+        aid=await self.submitted()
+        self.assertEqual(await apps.close_open_applications_for_departed_member(self.db,1,10),0)
+        row=await apps.get_application(self.db,1,aid)
+        self.assertEqual(row['status'],'pending')
+        await apps.set_settings(self.db,1,departure_policy='close_open')
+        self.assertEqual(await apps.close_open_applications_for_departed_member(self.db,1,10),1)
+        row=await apps.get_application(self.db,1,aid)
+        self.assertEqual(row['status'],'departed')
+        self.assertIn('I can help.',row['answers'].values())
+        dm=await self.db.fetchone('SELECT state,resolution FROM staff_app_dm_outbox WHERE application_id=?',(aid,))
+        self.assertEqual((dm['state'],dm['resolution']),('resolved','member_departed'))
+        event=await self.db.fetchone("SELECT kind FROM staff_app_events WHERE application_id=? ORDER BY id DESC LIMIT 1",(aid,))
+        self.assertEqual(event['kind'],'member_departed')
+
+    async def test_invalid_departure_policy_is_rejected(self):
+        with self.assertRaises(ValueError):await apps.set_settings(self.db,1,departure_policy='delete')
+
     async def test_cooldown_and_snapshot(self):
         await self.db.execute("UPDATE staff_app_settings SET cooldown_seconds=99999 WHERE guild_id='1'")
         aid=await self.submitted()

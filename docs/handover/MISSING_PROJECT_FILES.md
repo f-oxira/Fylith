@@ -1,6 +1,8 @@
-# Missing Files Required for Safe Implementation
+# Original Handoff: Missing Files (Historical)
 
-The uploaded archive contains only the `cogs/` folder. The following are not present and are required for a reliable implementation:
+This checklist described the initial cog-only archive. The complete repository is now present in this checkout: `bot.py`, `core/`, database/schema code, configuration/permission helpers, dependencies and tests are available. Treat the checklist below as historical context, not as a request to stop implementation or assume those files are still missing. Reinspect the actual current checkout before making changes.
+
+The uploaded archive contained only the `cogs/` folder. At that time, the following were not present and were required for a reliable implementation:
 
 | Missing item | Why it matters |
 |---|---|

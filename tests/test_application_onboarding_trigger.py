@@ -28,6 +28,39 @@ async def test_accepted_application_dispatches_to_configured_onboarding_trigger(
     assert row['kind']=='onboarding_trigger_processed'
 
 @pytest.mark.asyncio
+async def test_acceptance_persists_onboarding_intent_and_waits_for_roles(db):
+    from core import applications as apps
+
+    await apps.ensure_settings(db,1)
+    await apps.set_settings(db,1,enabled=True,accepted_role_ids=['42'],trigger_onboarding=True)
+    q,_=await apps.add_question(db,1,'Why?')
+    aid,_=await apps.create_draft(db,1,10)
+    assert await apps.save_answers(db,1,aid,10,{str(q):'I can help.'})
+    assert (await apps.submit(db,1,aid,10))[0]
+    assert await apps.decide(db,1,aid,20,'accepted','Good fit')
+    intent=await db.fetchone('SELECT * FROM staff_app_onboarding_intents WHERE guild_id=? AND application_id=?',('1',aid))
+    assert intent['state']=='pending'
+
+    service=Applications(SimpleNamespace(db=db,get_guild=Mock(return_value=SimpleNamespace(id=1))))
+    service._maybe_trigger_onboarding=AsyncMock(return_value='done')
+    await service._process_onboarding_intents()
+    assert not service._maybe_trigger_onboarding.await_count
+    assert (await db.fetchone('SELECT state FROM staff_app_onboarding_intents WHERE application_id=?',(aid,)))['state']=='pending'
+
+    await db.execute("UPDATE staff_app_role_intents SET state='applied' WHERE guild_id='1' AND application_id=?",(aid,))
+    await service._process_onboarding_intents()
+    service._maybe_trigger_onboarding.assert_awaited_once_with(service.bot.get_guild(1),10,aid)
+    assert (await db.fetchone('SELECT state FROM staff_app_onboarding_intents WHERE application_id=?',(aid,)))['state']=='done'
+    await service._process_onboarding_intents()
+    assert service._maybe_trigger_onboarding.await_count==1
+
+    await db.execute("UPDATE staff_app_onboarding_intents SET state='skipped' WHERE guild_id='1' AND application_id=?",(aid,))
+    assert await apps.retry_onboarding_intent(db,1,aid,99)
+    assert (await db.fetchone('SELECT state FROM staff_app_onboarding_intents WHERE application_id=?',(aid,)))['state']=='pending'
+    assert not await apps.retry_onboarding_intent(db,1,aid,99)
+
+
+@pytest.mark.asyncio
 async def test_onboarding_trigger_is_deferred_when_not_enabled_or_not_matching(db):
     service=SimpleNamespace(observe=AsyncMock())
     bot=SimpleNamespace(db=db,get_cog=Mock(return_value=service))

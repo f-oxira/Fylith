@@ -95,6 +95,11 @@ class Bot(commands.Bot):
         self.tree.add_command(StaffOnboardingGroup(self))
         # Alias preserves existing persistent components and legacy commands.
         self.tree.add_command(StaffOnboardingGroup(self,name='onboarding'))
+        # Native staff applications are closed by default and /applications open
+        # performs operational readiness checks before accepting submissions.
+        from cogs.applications import Applications, ApplicationsGroup
+        await self.add_cog(Applications(self))
+        self.tree.add_command(ApplicationsGroup(self))
         from cogs.test_tickets import TestTickets, TestTicketsGroup, TestPanelView
         await self.add_cog(TestTickets(self))
         self.tree.add_command(TestTicketsGroup(self))

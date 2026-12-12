@@ -29,6 +29,22 @@ async def pending(db):
 
 
 @pytest.mark.asyncio
+async def test_persistent_review_controls_restore_for_information_requested_after_restart(db):
+    await apps.ensure_settings(db,1)
+    await apps.set_settings(db,1,panel_message_id='100')
+    for status,message_id in (('pending','201'),('information_requested','202')):
+        await db.execute('INSERT INTO staff_applications(guild_id,user_id,status,questions,answers,created_at,updated_at,review_message_id,review_channel_id) VALUES(?,?,?,?,?,?,?,?,?)',
+                         ('1',message_id,status,'[]','{}',1,1,message_id,'22'))
+    bot=SimpleNamespace(db=db,user=SimpleNamespace(id=55),add_view=Mock(),wait_until_ready=AsyncMock(),is_closed=Mock(return_value=True))
+    service=Applications(bot)
+    await service.cog_load()
+    await service._role_task
+    review_views=[call.args[0] for call in bot.add_view.call_args_list if call.args and call.args[0].children and str(call.args[0].children[0].custom_id).startswith('staff-app:review:')]
+    assert len(review_views)==2
+    assert {view.application_id for view in review_views}=={1,2}
+
+
+@pytest.mark.asyncio
 async def test_review_concurrent_reservation_and_record(db):
     aid = await pending(db)
     calls = await asyncio.gather(*(delivery.reserve_application_message(db, 1, aid, 'review', 22, 9) for _ in range(12)))

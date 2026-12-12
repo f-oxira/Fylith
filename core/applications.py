@@ -74,7 +74,7 @@ async def set_settings(db, guild_id, **fields):
     gid = str(guild_id)
     allowed = {'enabled', 'cooldown_seconds', 'reviewer_role_ids', 'accepted_role_ids', 'trigger_onboarding',
                'panel_channel_id', 'review_channel_id', 'accepted_channel_id', 'denied_channel_id',
-               'instructions', 'panel_message_id'}
+               'instructions', 'panel_message_id', 'departure_policy'}
     updates = {}
     for key, value in fields.items():
         if key not in allowed:
@@ -92,6 +92,10 @@ async def set_settings(db, guild_id, **fields):
             value = str(value or '').strip()
             if _units(value) > MAX_INSTRUCTIONS:
                 raise ValueError(f'Instructions must be {MAX_INSTRUCTIONS} characters or fewer.')
+            updates[key] = value
+        elif key == 'departure_policy':
+            if value not in ('retain','close_open'):
+                raise ValueError('Departure policy must be retain or close_open.')
             updates[key] = value
         else:
             updates[key] = None if value in (None, '') else str(value)
@@ -391,6 +395,24 @@ async def answer_information(db, guild_id, application_id, user_id, response):
             c.rollback(); raise
 
 
+async def retry_onboarding_intent(db,guild_id,application_id,actor_id):
+    """Explicitly requeue a skipped, idempotent onboarding dispatch after review."""
+    gid=str(guild_id);stamp=now_epoch()
+    async with db._lock:
+        c=db._conn
+        try:
+            c.execute('BEGIN IMMEDIATE')
+            app=c.execute("SELECT 1 FROM staff_applications WHERE guild_id=? AND id=? AND status='accepted'",(gid,int(application_id))).fetchone()
+            if not app:
+                c.rollback();return False
+            changed=c.execute("UPDATE staff_app_onboarding_intents SET state='pending',updated_at=?,last_error=NULL WHERE guild_id=? AND application_id=? AND state='skipped'",(stamp,gid,int(application_id))).rowcount
+            if changed:
+                _event(c,gid,int(application_id),actor_id,'onboarding_trigger_retry_requested',stamp)
+            c.commit();return bool(changed)
+        except Exception:
+            c.rollback();raise
+
+
 async def decide(db, guild_id, application_id, reviewer_id, decision, reason):
     """Record exactly one decision and acceptance role intents, without granting roles."""
     reason = str(reason or '').strip()
@@ -404,7 +426,7 @@ async def decide(db, guild_id, application_id, reviewer_id, decision, reason):
             app = c.execute("SELECT * FROM staff_applications WHERE guild_id=? AND id=? AND status='pending'", (gid, int(application_id))).fetchone()
             if not app:
                 c.rollback(); return False
-            cfg = c.execute('SELECT accepted_role_ids FROM staff_app_settings WHERE guild_id=?', (gid,)).fetchone()
+            cfg = c.execute('SELECT accepted_role_ids,trigger_onboarding FROM staff_app_settings WHERE guild_id=?', (gid,)).fetchone()
             if not cfg:
                 c.rollback(); return False
             raw_role_ids = json.loads(cfg['accepted_role_ids']) if cfg['accepted_role_ids'] else []
@@ -418,6 +440,9 @@ async def decide(db, guild_id, application_id, reviewer_id, decision, reason):
                 for role_id in role_ids:
                     c.execute('INSERT OR IGNORE INTO staff_app_role_intents(guild_id,application_id,user_id,role_id,state,updated_at) VALUES(?,?,?,?,?,?)',
                               (gid, app['id'], app['user_id'], role_id, 'pending', stamp))
+                if cfg['trigger_onboarding']:
+                    c.execute("INSERT OR IGNORE INTO staff_app_onboarding_intents(guild_id,application_id,user_id,state,created_at,updated_at) VALUES(?,?,?,'pending',?,?)",
+                              (gid, app['id'], app['user_id'], stamp, stamp))
             _event(c, gid, app['id'], reviewer_id, decision, stamp)
             c.execute('INSERT INTO staff_app_dm_outbox(guild_id,application_id,user_id,kind,detail,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', (gid, app['id'], app['user_id'], decision, reason, stamp, stamp))
             c.commit(); return True
@@ -476,11 +501,32 @@ async def list_applications(db, guild_id, *, status=None, limit=10):
     return out
 
 
+async def close_open_applications_for_departed_member(db,guild_id,user_id):
+    """Close only open applications when configured; preserve answers/history."""
+    gid,uid=str(guild_id),str(user_id);stamp=now_epoch()
+    async with db._lock:
+        c=db._conn
+        try:
+            c.execute('BEGIN IMMEDIATE')
+            cfg=c.execute('SELECT departure_policy FROM staff_app_settings WHERE guild_id=?',(gid,)).fetchone()
+            if not cfg or cfg['departure_policy']!='close_open':
+                c.rollback();return 0
+            rows=c.execute("SELECT id FROM staff_applications WHERE guild_id=? AND user_id=? AND status IN ('draft','pending','information_requested')",(gid,uid)).fetchall()
+            for row in rows:
+                aid=int(row['id'])
+                c.execute("UPDATE staff_applications SET status='departed',applicant_dm_state=CASE WHEN applicant_dm_state='pending' THEN 'resolved' ELSE applicant_dm_state END,updated_at=? WHERE guild_id=? AND id=?",(stamp,gid,aid))
+                c.execute("UPDATE staff_app_dm_outbox SET state='resolved',updated_at=?,resolved_by='system',resolution='member_departed' WHERE guild_id=? AND application_id=? AND state='pending'",(stamp,gid,aid))
+                _event(c,gid,aid,'system','member_departed',stamp)
+            c.commit();return len(rows)
+        except Exception:
+            c.rollback();raise
+
+
 async def stats(db, guild_id):
     gid = str(guild_id)
     rows = await db.fetchall('SELECT status,COUNT(*) AS n FROM staff_applications WHERE guild_id=? GROUP BY status', (gid,))
     counts = {r['status']: int(r['n']) for r in rows}
-    for key in ('draft', 'pending', 'information_requested', 'accepted', 'denied'):
+    for key in ('draft', 'pending', 'information_requested', 'accepted', 'denied', 'departed'):
         counts.setdefault(key, 0)
     counts['total'] = sum(counts.values())
     return counts

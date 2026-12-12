@@ -1,0 +1,15 @@
+v28.29 — STAFF APPLICATIONS AND ONBOARDING COMPLETION
+
+• Registered the native /applications workflow, closed by default. Includes private manager setup, question management and preview, persisted multi-step applications, verified reviewer/archive destinations, atomic decisions, requested-information flow, and manager statistics/status/recovery commands.
+• /applications open now fails closed unless reviewer roles, active questions, accepted staff role, valid panel permissions and live panel controls, private review channel, and private accepted/denied archives are verified.
+• Application message sends use durable intents; applicant DMs use an outbox; acceptance roles are claimed before Discord calls and reconcile from freshly fetched membership. Ambiguous sends/roles are not blindly retried.
+• Optional application-to-onboarding handoff intent is committed with acceptance. It waits for accepted-role effects, then calls the existing idempotent onboarding observer. Managers can inspect integration state and explicitly requeue skipped handoffs after fixing readiness.
+• Applicant departure behavior is configurable: retain open applications by default, or close open applications while preserving answers and audit history; pending notifications are cancelled safely.
+• Persistent reviewer controls now restore for pending and information-requested applications after restart.
+• Required onboarding checklist tasks gate completion alongside private notebook/resource completion. Configured completion roles use durable intents and explicit reconciliation. Added /onboarding preview plus a guided configuration overview; preview is paginated, private, read-only, and does not create Discord messages or change stored state.
+• Added regression coverage for application readiness, persistent review controls, durable onboarding handoffs, migration recovery, onboarding preview pagination, and command registration.
+• Updated the project guide, historical handover notes, README, and acceptance plan.
+
+VALIDATION
+
+The offline test suite, bot registration smoke test and Python compile checks pass (see docs/WORK-IN-PROGRESS.md for the latest exact totals). No live Discord staging test, upgrade against the operator's current runtime database, or deployment has been performed. The comprehensive cross-feature /config readiness registry and full unified onboarding wizard remain unfinished. Do not treat this source version as production-verified; back up runtime data and complete the staging/migration gates before deployment.

@@ -1,33 +1,36 @@
-# Bot project — handover for the next chat
+# Bot project — handover
 
-## Important: this is not finished
+## Current status
 
-The repository is a **work-in-progress source snapshot**, not a complete implementation of `docs/handover/REQUIREMENTS.md`. It has not been deployed or live-Discord tested. Preserve the v28.28 release and back up the actual runtime database before any upgrade. Do not claim the remaining features work merely because a schema or backend function exists.
+This repository contains the full v28.28-based bot plus the offline implementation described below. It remains **unverified for production**: no live Discord staging tests, no upgrade against the operator's current database, and no deployment have been performed. See `docs/WORK-IN-PROGRESS.md` for current test totals and open release gates.
 
-## Where to start
+The authoritative feature requirements are in `docs/handover/REQUIREMENTS.md`; acceptance and regression cases are in `docs/handover/TEST_PLAN.md`. The uploaded cog-only handoff has since been reconciled with the full repository, so use the actual `bot.py`, `core/`, cogs and tests rather than guessing APIs.
 
-Open the WIP source ZIP from the project Drive's `01 - Current release` folder, or restore the accompanying Git bundle. This snapshot contains the complete v28.28 bot, current changes, tests, this handover, and `docs/BOT-GUIDE.pdf`. Use `docs/handover/REQUIREMENTS.md`, `ARCHITECTURE_AND_INTEGRATION.md`, and `TEST_PLAN.md` as the acceptance criteria. Keep the repository private and do not push online without the owner's explicit destination.
+## Implemented source behavior
 
-## Work already in the source
+1. **Baseline bot:** v28.28 features remain present. Preserve tickets, giveaways, staff records, private delivery and existing runtime data.
+2. **Strikes and appeals:** new issuance DMs can expose an appeal button; reviewer actions are permission/privacy checked and atomic. Acceptance uses canonical strike removal; denial leaves the strike unchanged. Outcome DMs have manager status and explicit reconciliation; uncertain sends are never blindly retried.
+3. **Applications:** `/applications` is registered and **closed by default**. The cog includes setup, question editing/preview, multi-step persisted applicant forms, private review controls, information requests/responses, atomic decisions, archives, DM outbox, accepted roles, optional onboarding, statistics and manager recovery/status actions. `/applications open` fails closed on incomplete config, privacy, permission, question, reviewer-role or panel checks. Persistent review controls restore for pending and information-requested cases. Acceptance creates a durable optional onboarding intent atomically; dispatch waits until accepted roles are applied and uses the existing idempotent onboarding observer. Manager commands show/requeue skipped handoffs.
+4. **Onboarding:** `/onboarding` and `/staff-onboarding` remain aliases. Required tasks gate completion when configured, legacy notebook/resource safeguards remain, and completion roles are durable/recoverable. `/onboarding readiness` checks resources and unresolved work; `/onboarding preview` is a paginated read-only view of the selected role's member journey. Configuration is still split across commands and a menu, not the full unified guided panel requested.
+5. **Configuration:** `/config check` is read-only and `/config aio` is confirmation-first/create-only; it does not modify or delete existing resources. The comprehensive, feature-owned readiness registry and resumable setup wizard remain incomplete.
 
-1. v28.28 existing features: per-command moderation roles and proof-thread logging; existing onboarding delivery/recovery, role-specific resources and long multipart content; opt-in announcement mentions; confirmation-first create-only `/config aio`.
-2. Staff strike DM appeal button, private accept/deny controls, atomic canonical removal on acceptance, reviewer checks, auditable outcomes and durable outcome-DM states. Older `/private-strikes review` intentionally only records review. Outcome-DM recovery UI remains missing. Changes are offline-tested, not live tested.
-3. `/onboarding` now aliases the existing `/staff-onboarding` commands, preserving the old name. Both expose `task-add`, `task-remove`, `progress`, `task-check` and `task-override`. Checklist tasks are role-specific, required/optional, persisted and audited. Self-marking and manager overrides do **not** currently control the legacy notebook/resource completion state or assign completion roles. The redesigned guided flow and full completion semantics are still missing.
-4. `core/applications_schema.py` and `core/applications.py` provide a **non-Discord-facing storage foundation only**: question snapshots, draft saves, required validation, cooldown, single open application, request/response preservation, transactional decisions and pending acceptance role intents. Tests exercise these operations. No `/applications` commands, applicant panel, question builder, reviewer permission or privacy enforcement, review messages, delivery/reconciliation, role worker, archives, or onboarding integration are implemented. The core functions deliberately do not authorise Discord users or perform any side effects. Never expose them without server-side access and privacy checks.
-5. Last offline full suite: `PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider -q` — **797 passed, 42 warnings** before the final documentation-only changes. On a disposable copy of the original database, initialization preserved row counts for all 39 pre-existing tables and `PRAGMA integrity_check` returned `ok`. This does not replace a current backup or live testing.
+## Immediate remaining work
 
-## Priority work remaining
+- Complete the unified guided onboarding/setup experience and comprehensive readiness inventory if full scope is still required.
+- Run the entire test plan in a private staging guild. Verify effective privacy and permissions, application form/review/archive/DM/role flows, persistent views after restart, onboarding multipart delivery and completion recovery.
+- Upgrade a disposable copy of the operator's current database and rehearse restore. Do not upgrade production without a verified backup.
+- Diagnose the previously reported onboarding non-delivery using real server configuration/logs. A shared panel is personal per member and newly received trigger role; the private notebook and audit channel must remain private.
+- Review the previously observed giveaway-winner job against actual Discord state. No marker absence alone proves a side effect did not happen. Never clear its reservation or force a retry without a backup and investigation.
+- Deploy only through the operator's release process; verify Discord command sync and health after deployment. No deploy has been run from this workspace.
 
-- Complete staff applications end-to-end: configurable panel/review/archive channels, reviewer and accepted roles, secure question builder with multistep forms, persistent drafts, eligibility/cooldown, private review, request information, atomic decisions, durable Discord role assignment and notifications, recovery for uncertain side effects, optional onboarding integration, and rejection of invalid or cross-guild resources. The existing data-layer helpers are only a starting point. Snapshot and validate configuration, permissions, roles and effective review-channel privacy at the appropriate times. Avoid exposing answers in public logs or DMs to the wrong user.
-- Finish guided onboarding configuration and member journey, including ordered role-specific resources, required and optional task progress, completion requirements, audit and restart recovery. Integrate checklist requirements with completion without corrupting historical members or weakening private notebooks/multipart delivery. Handle removed roles/resources and safe manual overrides. Design safe optional completion-role assignment with reconciliation.
-- Build comprehensive `/config` readiness and resumable `/config aio` inventory. Validate resource types, effective permissions, hierarchy, privacy and dependencies; never equate nonempty IDs with readiness. Keep existing settings, channels, messages, permissions and positions; create only missing resources after confirmation, with persisted intents and no blind retry of uncertain outcomes.
-- Finish optional cross-system/departure integrations, explicit outcome-DM reconciliation, migrations and the handover acceptance/regression tests. Update the guide honestly as behaviour changes. Test against the full suite and a disposable copy of current runtime data; perform controlled live permission and delivery tests before calling it production ready.
+## Non-negotiable safety
 
-## Non-negotiable safety and open issues
+- Preserve existing guild data, IDs, messages, permissions and positions unless an administrator explicitly authorizes a change.
+- Persist intent before non-idempotent Discord effects. Never blindly retry uncertain message sends, DMs, role changes or resource creation; inspect and reconcile explicitly.
+- Keep application/appeal content in verified private destinations, restrict every privileged interaction server-side, and use `AllowedMentions.none()` where appropriate.
+- Discord administrators bypass ordinary channel restrictions. Do not promise privacy from server administrators or claim channel overwrites can constrain them.
+- Do not commit `.env`, tokens, live databases, backups, staff records, transcripts or application/appeal content.
 
-- Never automatically move/delete channels, edit existing channel overwrites, or repost existing panels via AIO. Do not clear or retry an ambiguous external operation without investigation and backup.
-- The prior onboarding non-delivery problem remains undiagnosed; no status/logs were provided. A shared personal panel is per member **and per newly received configured trigger role**, never a generic panel. Notebooks/audit must stay private; Discord administrators bypass channel restrictions.
-- The previously observed giveaway-winner job remains unresolved; zero exact-marker matches do not prove no ticket exists. Never clear its reservation or force a retry without a backup and review of the real server.
-- Discord cannot time out administrators/owner, and channel overwrites do not bypass Administrator. Do not remove roles without explicit permission or promise such a timeout will work.
-- The user approved moving superseded bot release ZIPs to Drive Trash while retaining the original archive and latest baseline. Do not touch unrelated projects or Linux builds. A previous live super-user 403 concerned an acknowledgement after a successful DM; the hotfix cannot grant missing permissions.
-- Do not commit `.env`, tokens, private configuration, runtime databases, backups, staff records, transcripts or appeal/application content. No GitHub connection/push has been made.
+## Git destination
+
+The private repository is `https://github.com/f-oxira/Core-Bot.git`; work only on the active branch `arena/c5cafdd6-core-bot`. Check `git status`, run the full offline suite, and push only that branch. Do not change branch names.

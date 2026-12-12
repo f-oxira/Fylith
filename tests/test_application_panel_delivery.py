@@ -33,7 +33,38 @@ async def test_open_readiness_blocks_incomplete_setup(db):
     assert any('question' in item.lower() for item in blockers)
     assert any('panel channel' in item.lower() for item in blockers)
     assert any('accepted' in item.lower() and 'archive' in item.lower() for item in blockers)
+    assert any('staff role' in item.lower() and 'acceptance' in item.lower() for item in blockers)
     assert any('denied' in item.lower() and 'archive' in item.lower() for item in blockers)
+
+
+@pytest.mark.asyncio
+async def test_open_readiness_passes_only_with_complete_private_setup(db):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from cogs.applications import Applications, ApplicationsGroup
+
+    await applications.ensure_settings(db,1)
+    await applications.set_settings(db,1,panel_channel_id='10',panel_message_id='11',review_channel_id='20',
+                                    accepted_channel_id='21',denied_channel_id='22',reviewer_role_ids=['30'],accepted_role_ids=['40'])
+    await applications.add_question(db,1,'Why?')
+    class FakeTextChannel:pass
+    panel=FakeTextChannel();panel.id=10;panel.guild=SimpleNamespace(id=1)
+    panel.fetch_message=AsyncMock(return_value=SimpleNamespace(author=SimpleNamespace(id=55),components=[object()]))
+    review=SimpleNamespace(id=20)
+    archive=SimpleNamespace(id=21)
+    bot=SimpleNamespace(db=db,user=SimpleNamespace(id=55),get_cog=lambda name:service)
+    service=Applications(bot)
+    service._config_issues=lambda guild,settings:[]
+    service._safe_review_channel=AsyncMock(return_value=(review,None))
+    service._archive_channel=AsyncMock(return_value=(archive,None))
+    group=ApplicationsGroup(bot)
+    guild=SimpleNamespace(id=1,get_channel=lambda channel_id:panel,fetch_channel=AsyncMock(return_value=panel))
+    with pytest.MonkeyPatch.context() as patcher:
+        patcher.setattr('cogs.applications.discord.TextChannel',FakeTextChannel)
+        blockers=await group._application_open_blockers(guild)
+    assert blockers==[]
+    panel.fetch_message.assert_awaited_once_with(11)
+    service._archive_channel.assert_awaited()
 
 
 @pytest.mark.asyncio

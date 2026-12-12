@@ -133,6 +133,7 @@ def application_embed(application: dict, *, guild: discord.Guild | None = None):
         'information_requested': 0x3498db,
         'accepted': 0x2ecc71,
         'denied': 0xe74c3c,
+        'departed': 0x7f8c8d,
     }
     embed = discord.Embed(
         title=f"Staff application #{application['id']}",
@@ -415,14 +416,16 @@ class Applications(commands.Cog):
         return await interaction.response.send_message(message, **kwargs)
 
     async def cog_load(self):
-        # Register persistent views for configured panels and pending review messages.
+        # A reloaded cog may have interrupted an idempotent DB-only dispatch.
+        await self.db.execute("UPDATE staff_app_onboarding_intents SET state='pending',updated_at=?,last_error='Recovered interrupted idempotent onboarding dispatch' WHERE state='processing'", (now_epoch(),))
+        # Register persistent views for configured panels and actionable review messages.
         settings_rows = await self.db.fetchall('SELECT guild_id, panel_message_id FROM staff_app_settings WHERE panel_message_id IS NOT NULL')
         for row in settings_rows:
             try:
                 self.bot.add_view(ApplicationApplyView(self.bot, int(row['guild_id'])), message_id=int(row['panel_message_id']))
             except Exception:
                 log.exception('Failed to register application panel view for guild %s', row['guild_id'])
-        pending = await self.db.fetchall("SELECT guild_id,id,review_message_id FROM staff_applications WHERE status='pending' AND review_message_id IS NOT NULL")
+        pending = await self.db.fetchall("SELECT guild_id,id,review_message_id FROM staff_applications WHERE status IN ('pending','information_requested') AND review_message_id IS NOT NULL")
         for row in pending:
             try:
                 self.bot.add_view(ApplicationReviewView(self.bot, int(row['guild_id']), int(row['id'])), message_id=int(row['review_message_id']))
@@ -528,8 +531,15 @@ class Applications(commands.Cog):
         # review channel checked more strictly async; here we only do basic checks
         if not review_channel_id:
             issues.append('Review channel is not configured.')
-        if not settings.get('reviewer_role_ids'):
-            issues.append('No reviewer roles are configured (managers/admins can still review, but explicit reviewer roles are recommended).')
+        reviewer_ids=settings.get('reviewer_role_ids') or []
+        if not reviewer_ids:
+            issues.append('No reviewer roles are configured.')
+        for rid in reviewer_ids:
+            role=guild.get_role(int(rid))
+            if role is None:
+                issues.append(f'Configured reviewer role `{rid}` no longer exists.')
+            elif role.is_default() or role.managed:
+                issues.append(f'Configured reviewer role `{rid}` is not a usable staff role.')
         for label, cid in (('Accepted archive channel', accepted_channel_id), ('Denied archive channel', denied_channel_id)):
             if cid:
                 ch = guild.get_channel(int(cid))
@@ -540,7 +550,10 @@ class Applications(commands.Cog):
                     for perm in ('view_channel', 'send_messages', 'embed_links'):
                         if not getattr(p, perm, False):
                             issues.append(f'Bot is missing {perm} in {label.lower()}.')
-        for rid in settings.get('accepted_role_ids') or []:
+        accepted_role_ids=settings.get('accepted_role_ids') or []
+        if accepted_role_ids and guild.me and not guild.me.guild_permissions.manage_roles:
+            issues.append('Bot is missing Manage Roles for accepted-role assignments.')
+        for rid in accepted_role_ids:
             role = guild.get_role(int(rid))
             if role is None:
                 issues.append(f'Configured acceptance role `{rid}` no longer exists.')
@@ -865,14 +878,8 @@ class Applications(commands.Cog):
         app = await apps.get_application(self.db, guild.id, application_id)
         # update review message (still pending) - keep controls
         await self._refresh_review_message(guild, app, view=ApplicationReviewView(self.bot, guild.id, application_id))
-        # notify review channel with a small note (no answers leaked beyond the existing review message which is already private)
-        settings = await apps.ensure_settings(self.db, guild.id)
-        review_channel, _ = await self._safe_review_channel(guild, settings)
-        if review_channel is not None and app.get('review_message_id'):
-            try:
-                await review_channel.send(f"Application #{application_id} received an information response from <@{interaction.user.id}>. Review the updated message.", allowed_mentions=discord.AllowedMentions.none())
-            except Exception:
-                pass
+        # The existing private review message is refreshed above. Do not create
+        # an untracked second Discord message; reviewers can also use /applications view.
         await self._respond(interaction, f'Your response for application #{application_id} was submitted. It is pending review again.')
 
     async def handle_decision(self, interaction: discord.Interaction, application_id: int, decision: str, reason: str):
@@ -907,9 +914,8 @@ class Applications(commands.Cog):
         role_result = 'no roles configured'
         if decision == 'accepted':
             role_result = await self.apply_role_intents_for_application(interaction.guild, int(app['id']))
-            # optional onboarding trigger
-            if settings.get('trigger_onboarding'):
-                await self._maybe_trigger_onboarding(interaction.guild, int(app['user_id']), int(app['id']))
+            # Optional onboarding is dispatched by the durable intent worker;
+            # the acceptance transaction created the intent before this response.
 
         msg = f"Application #{app['id']} {decision}. DM: {dm_state}. Archive: {'posted' if archived else (archive_err or 'not posted')}."
         if decision == 'accepted':
@@ -917,37 +923,64 @@ class Applications(commands.Cog):
         await self._respond(interaction, msg)
 
     async def _maybe_trigger_onboarding(self, guild: discord.Guild, user_id: int, application_id: int):
-        """Feed an accepted member to the existing role-trigger onboarding service."""
+        """Idempotently feed an accepted member to the existing onboarding service."""
         async def audit(kind):
             await self.db.execute('INSERT INTO staff_app_events(guild_id,application_id,actor_id,kind,created_at) VALUES(?,?,?,?,?)',
                                   (str(guild.id), int(application_id), str(user_id), kind, now_epoch()))
         service=self.bot.get_cog('StaffOnboarding')
         if service is None:
-            await audit('onboarding_trigger_unavailable')
-            return
+            return 'retry'
         settings=await self.db.fetchone('SELECT enabled,baseline_ready FROM staff_onboarding_settings WHERE guild_id=?',(str(guild.id),))
         if not settings or not settings['enabled'] or not settings['baseline_ready']:
             await audit('onboarding_trigger_not_ready')
-            return
+            return 'skipped'
         try:
             member=await guild.fetch_member(int(user_id))
-        except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError):
+        except discord.NotFound:
             await audit('onboarding_trigger_member_unavailable')
-            return
+            return 'skipped'
+        except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError):
+            return 'retry'
         from core.staff_onboarding import choose_staff_role
         roles=await self.db.fetchall('SELECT role_id FROM staff_onboarding_roles WHERE guild_id=?',(str(guild.id),))
         chosen=choose_staff_role(member,roles)
         if not chosen:
             await audit('onboarding_trigger_no_matching_role')
-            return
+            return 'skipped'
         try:
             await service.observe(guild,member)
         except Exception:
             log.exception('Application onboarding trigger failed for guild %s application %s',guild.id,application_id)
             await audit('onboarding_trigger_failed')
-            return
+            return 'retry'
         await self.db.execute('INSERT INTO staff_app_events(guild_id,application_id,actor_id,kind,created_at) VALUES(?,?,?,?,?)',
                               (str(guild.id),int(application_id),str(user_id),'onboarding_trigger_processed',now_epoch()))
+        return 'done'
+
+    async def _process_onboarding_intents(self):
+        rows=await self.db.fetchall("SELECT * FROM staff_app_onboarding_intents WHERE state='pending' ORDER BY created_at,guild_id,application_id LIMIT 25")
+        for row in rows:
+            application=await self.db.fetchone('SELECT status FROM staff_applications WHERE guild_id=? AND id=?',(row['guild_id'],row['application_id']))
+            if not application or application['status']!='accepted':
+                await self.db.execute("UPDATE staff_app_onboarding_intents SET state='skipped',updated_at=?,last_error='Application is no longer accepted' WHERE guild_id=? AND application_id=? AND state='pending'",(now_epoch(),row['guild_id'],row['application_id']))
+                continue
+            role_states=await self.db.fetchall('SELECT state FROM staff_app_role_intents WHERE guild_id=? AND application_id=?',(row['guild_id'],row['application_id']))
+            if any(item['state']!='applied' for item in role_states):
+                continue
+            claimed=await self.db.execute_changed("UPDATE staff_app_onboarding_intents SET state='processing',updated_at=?,last_error=NULL WHERE guild_id=? AND application_id=? AND state='pending'",(now_epoch(),row['guild_id'],row['application_id']))
+            if not claimed:continue
+            guild=self.bot.get_guild(int(row['guild_id']))
+            if guild is None:
+                await self.db.execute("UPDATE staff_app_onboarding_intents SET state='pending',updated_at=?,last_error='Guild is not currently available' WHERE guild_id=? AND application_id=? AND state='processing'",(now_epoch(),row['guild_id'],row['application_id']))
+                continue
+            try:
+                result=await self._maybe_trigger_onboarding(guild,int(row['user_id']),int(row['application_id']))
+            except Exception as exc:
+                log.exception('Application onboarding intent failed for guild %s application %s',row['guild_id'],row['application_id'])
+                result='retry';error=str(exc)[:500]
+            else:error='Onboarding is unavailable or the accepted member could not be verified.' if result=='retry' else None
+            state={'done':'done','skipped':'skipped','retry':'pending'}.get(result,'pending')
+            await self.db.execute('UPDATE staff_app_onboarding_intents SET state=?,updated_at=?,last_error=? WHERE guild_id=? AND application_id=? AND state=\'processing\'',(state,now_epoch(),error,row['guild_id'],row['application_id']))
 
     async def apply_role_intents_for_application(self, guild: discord.Guild, application_id: int, *, retry_failed=False) -> str:
         lock = self._role_locks.setdefault((str(guild.id), int(application_id)), asyncio.Lock())
@@ -1063,6 +1096,14 @@ class Applications(commands.Cog):
                 return 'Operation changed; inspect again.'
             return 'Verified current member role; assignment recorded.' if new_state == 'applied' else 'Role absent after inspection; a retry was explicitly queued.'
 
+    @commands.Cog.listener()
+    async def on_member_remove(self,member:discord.Member):
+        try:
+            count=await apps.close_open_applications_for_departed_member(self.db,member.guild.id,member.id)
+            if count:log.info('Closed %s open application(s) after member departure in guild %s',count,member.guild.id)
+        except Exception:
+            log.exception('Could not apply configured application departure policy for guild %s',member.guild.id)
+
     async def _role_worker(self):
         await self.bot.wait_until_ready()
         while not self.bot.is_closed():
@@ -1085,6 +1126,7 @@ class Applications(commands.Cog):
                     if guild is None:
                         continue
                     await self.apply_role_intents_for_application(guild, int(row['application_id']))
+                await self._process_onboarding_intents()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -1220,6 +1262,7 @@ class ApplicationsGroup(app_commands.Group):
         embed.add_field(name='Reviewer roles', value=_trim(_role_mentions(settings.get('reviewer_role_ids')), 1024), inline=False)
         embed.add_field(name='Accepted roles', value=_trim(_role_mentions(settings.get('accepted_role_ids')), 1024), inline=False)
         embed.add_field(name='Trigger onboarding on accept', value='Yes' if settings.get('trigger_onboarding') else 'No', inline=True)
+        embed.add_field(name='Departure policy',value='Close open applications; preserve content' if settings.get('departure_policy')=='close_open' else 'Retain open applications',inline=True)
         embed.add_field(name='Panel message', value=str(settings.get('panel_message_id') or 'not posted'), inline=True)
         instructions = settings.get('instructions') or ''
         embed.add_field(name='Instructions', value=_trim(instructions, 1024) if instructions else '(none)', inline=False)
@@ -1238,14 +1281,16 @@ class ApplicationsGroup(app_commands.Group):
         reviewer_role='Reviewer role (use reviewer_role_2/3 for more)',
         reviewer_role_2='Additional reviewer role',
         reviewer_role_3='Additional reviewer role',
-        accepted_role='Role granted on acceptance (optional)',
+        accepted_role='Staff role granted on acceptance (required before opening)',
         accepted_role_2='Additional accepted role',
         accepted_role_3='Additional accepted role',
         cooldown_seconds='Cooldown before reapplying (seconds)',
-        trigger_onboarding='Whether acceptance should trigger onboarding integration note',
+        trigger_onboarding='Whether acceptance should trigger onboarding integration',
+        departure_policy='Retain or close open applications when an applicant leaves the server',
         instructions='Instructions shown to applicants',
         clear_instructions='Clear instructions'
     )
+    @app_commands.choices(departure_policy=[app_commands.Choice(name='Retain open applications',value='retain'),app_commands.Choice(name='Close open applications but retain content',value='close_open')])
     async def setup(self, interaction: discord.Interaction,
                     panel_channel: discord.TextChannel = None,
                     review_channel: discord.TextChannel = None,
@@ -1259,6 +1304,7 @@ class ApplicationsGroup(app_commands.Group):
                     accepted_role_3: discord.Role = None,
                     cooldown_seconds: app_commands.Range[int, 0, 31536000] = None,
                     trigger_onboarding: bool = None,
+                    departure_policy: app_commands.Choice[str] = None,
                     instructions: str = None,
                     clear_instructions: bool = False):
         if not await self._manager_only(interaction):
@@ -1305,6 +1351,7 @@ class ApplicationsGroup(app_commands.Group):
         if accepted_roles: updates['accepted_role_ids'] = [str(r.id) for r in accepted_roles]
         if cooldown_seconds is not None: updates['cooldown_seconds'] = int(cooldown_seconds)
         if trigger_onboarding is not None: updates['trigger_onboarding'] = bool(trigger_onboarding)
+        if departure_policy is not None: updates['departure_policy'] = departure_policy.value
         if clear_instructions: updates['instructions'] = ''
         elif instructions is not None: updates['instructions'] = instructions
 
@@ -1318,6 +1365,8 @@ class ApplicationsGroup(app_commands.Group):
         service=self.bot.get_cog('Applications')
         if service is None:return ['Applications service is unavailable.']
         blockers=service._config_issues(guild,settings)
+        if not settings.get('accepted_role_ids'):
+            blockers.append('Configure at least one staff role to assign after acceptance.')
         if not settings.get('accepted_channel_id'):
             blockers.append('Configure a private accepted-application archive channel.')
         else:
@@ -1422,7 +1471,7 @@ class ApplicationsGroup(app_commands.Group):
             return
         counts = await apps.stats(self.bot.db, interaction.guild.id)
         embed = discord.Embed(title='Application stats', color=0x5865f2)
-        for key in ('pending', 'information_requested', 'accepted', 'denied', 'draft', 'total'):
+        for key in ('pending', 'information_requested', 'accepted', 'denied', 'departed', 'draft', 'total'):
             embed.add_field(name=key.replace('_', ' ').title(), value=str(counts.get(key, 0)), inline=True)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -1439,6 +1488,25 @@ class ApplicationsGroup(app_commands.Group):
         service = self.bot.get_cog('Applications')
         result = await service.apply_role_intents_for_application(interaction.guild, application_id, retry_failed=True)
         await interaction.followup.send(f'Role reconciliation result: {result}. Uncertain or interrupted operations require explicit review.', ephemeral=True)
+
+    @app_commands.command(name='integration-status',description='Inspect optional onboarding handoff states')
+    async def integration_status(self,interaction:discord.Interaction):
+        if not await self._manager_only(interaction):return
+        rows=await self.bot.db.fetchall("SELECT i.application_id,i.user_id,i.state,i.updated_at,i.last_error FROM staff_app_onboarding_intents i WHERE i.guild_id=? ORDER BY i.updated_at DESC LIMIT 15",(str(interaction.guild.id),))
+        if not rows:return await interaction.response.send_message('No application-to-onboarding handoffs are recorded.',ephemeral=True)
+        lines=[]
+        for row in rows:
+            event=await self.bot.db.fetchone("SELECT kind FROM staff_app_events WHERE guild_id=? AND application_id=? AND kind LIKE 'onboarding_trigger_%' ORDER BY id DESC LIMIT 1",(str(interaction.guild.id),row['application_id']))
+            detail=f" · {event['kind']}" if event else ''
+            if row['last_error']:detail+=' · '+row['last_error'][:180]
+            lines.append(f"Application #{row['application_id']} · <@{row['user_id']}> · {row['state']}{detail}")
+        await interaction.response.send_message('\n'.join(lines)[:1900],ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='retry-onboarding',description='Requeue a skipped onboarding handoff after fixing readiness')
+    async def retry_onboarding(self,interaction:discord.Interaction,application_id:int):
+        if not await self._manager_only(interaction):return
+        changed=await apps.retry_onboarding_intent(self.bot.db,interaction.guild.id,application_id,interaction.user.id)
+        await interaction.response.send_message('Handoff requeued. It will be rechecked against current onboarding settings and member roles.' if changed else 'No skipped handoff for an accepted application was found; nothing changed.',ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name='decide', description='Decide an application (fallback when review message is unavailable)')
     @app_commands.choices(decision=[app_commands.Choice(name='Accept', value='accepted'), app_commands.Choice(name='Deny', value='denied')])
@@ -1473,7 +1541,7 @@ class ApplicationsGroup(app_commands.Group):
         await service.handle_request_info(interaction, application_id, note)
 
     @app_commands.command(name='list', description='List recent applications (metadata only)')
-    @app_commands.choices(status=[app_commands.Choice(name='Pending',value='pending'),app_commands.Choice(name='Information requested',value='information_requested'),app_commands.Choice(name='Accepted',value='accepted'),app_commands.Choice(name='Denied',value='denied'),app_commands.Choice(name='Draft',value='draft')])
+    @app_commands.choices(status=[app_commands.Choice(name='Pending',value='pending'),app_commands.Choice(name='Information requested',value='information_requested'),app_commands.Choice(name='Accepted',value='accepted'),app_commands.Choice(name='Denied',value='denied'),app_commands.Choice(name='Departed (closed)',value='departed'),app_commands.Choice(name='Draft',value='draft')])
     async def list_cmd(self, interaction: discord.Interaction, status: app_commands.Choice[str] = None):
         if not await self._reviewer_or_manager(interaction):
             return

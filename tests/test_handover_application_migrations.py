@@ -51,12 +51,18 @@ class ApplicationMigrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row['instructions'], 'hi')
             # new columns exist
             self.assertIn('panel_message_id', row.keys())
+            self.assertEqual(row['departure_policy'],'retain')
             app = await db.fetchone('SELECT * FROM staff_applications WHERE id=1')
             self.assertEqual(app['status'], 'pending')
             self.assertIn('review_message_id', app.keys())
             self.assertEqual(app['applicant_dm_state'], 'none')
             intent = await db.fetchone('SELECT * FROM staff_app_role_intents WHERE application_id=1')
             self.assertIn('error', intent.keys())
+            await db.execute("INSERT INTO staff_app_onboarding_intents(guild_id,application_id,user_id,state,created_at,updated_at) VALUES('1',1,'10','processing',1,1)")
+            await db.init()
+            recovered=await db.fetchone("SELECT state,last_error FROM staff_app_onboarding_intents WHERE guild_id='1' AND application_id=1")
+            self.assertEqual(recovered['state'],'pending')
+            self.assertIn('Recovered',recovered['last_error'])
             await db.close()
         finally:
             tmp.cleanup()

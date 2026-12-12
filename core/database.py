@@ -242,6 +242,8 @@ class Database:
             app_settings_cols={r[1] for r in self._conn.execute('PRAGMA table_info(staff_app_settings)')}
             if 'panel_message_id' not in app_settings_cols:
                 self._conn.execute('ALTER TABLE staff_app_settings ADD COLUMN panel_message_id TEXT')
+            if 'departure_policy' not in app_settings_cols:
+                self._conn.execute("ALTER TABLE staff_app_settings ADD COLUMN departure_policy TEXT NOT NULL DEFAULT 'retain'")
             app_cols={r[1] for r in self._conn.execute('PRAGMA table_info(staff_applications)')}
             for col,decl in [('review_message_id','TEXT'),('review_channel_id','TEXT'),('archive_message_id','TEXT'),('archive_channel_id','TEXT'),('applicant_dm_state',"TEXT NOT NULL DEFAULT 'none'"),('decision_dm_state',"TEXT NOT NULL DEFAULT 'none'"),('role_apply_state',"TEXT NOT NULL DEFAULT 'none'"),('role_apply_error','TEXT')]:
                 if col not in app_cols:self._conn.execute(f'ALTER TABLE staff_applications ADD COLUMN {col} {decl}')
@@ -250,6 +252,9 @@ class Database:
                 if col not in intent_cols:self._conn.execute(f'ALTER TABLE staff_app_role_intents ADD COLUMN {col} {decl}')
             self._conn.execute('CREATE INDEX IF NOT EXISTS staff_app_role_intents_state ON staff_app_role_intents(guild_id,state,application_id)')
             self._conn.execute('CREATE INDEX IF NOT EXISTS staff_applications_status ON staff_applications(guild_id,status,id)')
+            # observe() is an idempotent database transition; a crashed trigger
+            # dispatch can therefore be safely reclaimed after process restart.
+            self._conn.execute("UPDATE staff_app_onboarding_intents SET state='pending',updated_at=strftime('%s','now'),last_error='Recovered interrupted idempotent onboarding dispatch' WHERE state='processing'")
             from core.ticket_assistance_schema import SCHEMA as TICKET_ASSISTANCE_SCHEMA
             self._conn.executescript(TICKET_ASSISTANCE_SCHEMA)
             from core.ping_protection_schema import SCHEMA as PING_PROTECTION_SCHEMA

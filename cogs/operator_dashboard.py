@@ -8,7 +8,7 @@ import discord
 from core.checks import is_operator
 from core.database import now_iso
 
-VERSION='v28.27'
+VERSION='v28.29'
 CRITICAL_EXTENSIONS={'cogs.tickets','cogs.giveaways','cogs.configuration','cogs.staff','cogs.ticket_ping','cogs.suggestions','cogs.loa','core.logging','core.database','core.runtime_control'}
 
 def reloadable_extensions(bot):

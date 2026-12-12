@@ -1,5 +1,7 @@
 # Acceptance and Regression Test Plan
 
+The automated tests under `tests/` cover offline state transitions, concurrency, recovery and mocked command registration. They do not replace the staging/live and current-database-copy checks in the final sections. Current test totals are recorded in `docs/WORK-IN-PROGRESS.md`.
+
 ## Applications
 - Admin configures all four channels and reviewer/accepted roles.
 - Invalid channel type and cross-guild resource are rejected.
@@ -7,13 +9,15 @@
 - Applicant submits a valid application.
 - Required answer validation works.
 - Closed applications reject new submissions.
+- Applicant departure policy defaults to retain; configured close-open policy closes only drafts/pending applications and preserves answers/audit history.
 - Cooldown and resubmission rules work.
 - Application is persisted and receives a stable ID.
-- Pending review panel survives restart.
+- Pending and information-requested review controls survive restart.
 - Unauthorised user cannot review.
 - Two reviewers act simultaneously; exactly one decision wins.
 - Accept assigns the configured role once and optionally starts onboarding.
-- Optional onboarding integration fetches current membership, requires onboarding enabled/baselined and a matching configured trigger role, then dispatches through the existing onboarding service; unavailable/not-ready cases are audited without exposing application content.
+- Optional onboarding intent is created in the same decision transaction; dispatch waits for accepted-role intents and uses the existing idempotent onboarding observer.
+- Optional onboarding integration fetches current membership, requires onboarding enabled/baselined and a matching configured trigger role, then dispatches through the existing onboarding service; unavailable/not-ready cases are audited without exposing application content. Explicit manager status/retry is available for skipped handoffs.
 - Deny records reason and notifies applicant.
 - Request-more-information preserves the original application.
 - DM-closed and deleted-channel scenarios do not corrupt status.
@@ -22,7 +26,7 @@
 ## Onboarding
 - Existing guild settings and resource text survive migration.
 - Old trigger roles still work.
-- `/onboarding` configuration panel exposes all existing capabilities.
+- `/onboarding` configuration menu and read-only paginated `/onboarding preview` preserve role resources and checklist content without mutating data.
 - Existing old command alias/transition behaves as documented.
 - Role-specific resources remain distinct.
 - Multipart resource delivery does not duplicate posts after restart.

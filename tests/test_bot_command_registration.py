@@ -21,7 +21,10 @@ class BotCommandRegistrationSmokeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(names),len(set(names)))
                     self.assertIn('onboarding',names)
                     self.assertIn('staff-onboarding',names)
-                    self.assertNotIn('applications',names,'Applications must stay disabled until staging review is complete.')
+                    self.assertIn('applications',names)
+                    applications=next(command for command in commands if command.name=='applications')
+                    self.assertLessEqual(len(applications.commands),25)
+                    self.assertIn('open',{command.name for command in applications.commands})
                     for command in commands:
                         if isinstance(command,app_commands.Group):
                             self.assertLessEqual(len(command.commands),25,command.name)

@@ -1,6 +1,6 @@
-# Existing Systems — Source Inspection Notes
+# Existing Systems — Original Source Inspection Notes
 
-These notes are based on the uploaded `cogs.zip` only. They describe what is visible in those files; they do not assume unseen behaviour in `core/` or the main bot.
+These notes were written from the initial uploaded `cogs.zip` only and are historical. The complete project, including `core/`, `bot.py`, migrations and tests, is now present in this repository. Use the current source as the authority and treat these notes as a record of the original observed design and requirements—not as evidence that integrations are missing or APIs are unavailable.
 
 ## Project inventory
 The archive contains 42 Python cog files. The largest relevant files are:

@@ -19,7 +19,8 @@ class OnboardingMenuTests(unittest.IsolatedAsyncioTestCase):
             await open_menu(self.bot,self.i)
             embed=self.i.response.send_message.await_args.kwargs['embed']
             self.assertIn('<@&30>',embed.fields[0].value)
-            self.assertEqual(len(self.i.response.send_message.await_args.kwargs['view'].children),6)
+            self.assertEqual(len(self.i.response.send_message.await_args.kwargs['view'].children),7)
+            self.assertIn('Guided setup progress',{field.name for field in embed.fields})
         with patch('cogs.onboarding_config_ui.is_manager',AsyncMock(return_value=False)):
             self.assertFalse(await ConfigView(self.bot).interaction_check(self.i))
     async def test_panel_style_saves_emoji_and_detects_stale_editor(self):

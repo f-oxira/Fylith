@@ -1,7 +1,9 @@
 # Architecture and Integration Guide
 
-## First action: obtain the complete project
-The source archive only contains `cogs/`. Before implementing, obtain:
+> Historical handoff note: the first archive only contained `cogs/`, but the complete source is now in this repository. `bot.py`, `core/`, database migrations, dependencies and tests are present; inspect them directly before implementing. The list below records the original integration checklist and remains useful as a review guide, not as a reason to stop for missing files.
+
+## First action: map the current project
+The initial source archive only contained `cogs/`. For this checkout, verify the actual runtime modules and migrations directly, including:
 - `core/` (especially database, config store, permission checks, interaction helpers, onboarding resource helpers)
 - main bot entry point and extension loader
 - database schema/migration code and existing database file or schema export

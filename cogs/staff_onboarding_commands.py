@@ -5,7 +5,7 @@ from discord import app_commands
 from core.database import now_epoch
 from core.config_store import load_config
 from core.staff_onboarding import validate_template
-from core.interaction_errors import SafeModal
+from core.interaction_errors import SafeModal,SafeView
 from cogs.private_strikes import is_manager,safe_review_channel
 
 
@@ -123,6 +123,55 @@ class RequiredResourcesModal(SafeModal):
         await interaction.response.send_message('Resources changed while this form was open. Reopen it to avoid overwriting newer changes.' if conflict else 'Resources saved. Existing notebooks will be updated after privacy checks.',ephemeral=True)
 
 
+def onboarding_preview_pages(role_name,role_row,tasks):
+    from core.onboarding_resources import SECTIONS,chunks_by_units
+    pages=[f"**Read-only onboarding preview · {role_name}**\nThis preview does not create messages, sessions, roles, or change saved data. Member flow: welcome and instructions → ordered role resources → checklist → completion readiness."]
+    for key,title in SECTIONS:
+        text=role_row[key] or ''
+        if not text.strip():text='(No content configured.)'
+        parts=chunks_by_units(text,1700)
+        for index,part in enumerate(parts,1):pages.append(f"**{title} · part {index}/{len(parts)}**\n{part}")
+    checklist='\n'.join(f"{'Required' if task['required'] else 'Optional'} · {task['title']}" for task in tasks) or 'No checklist tasks configured.'
+    checklist_parts=chunks_by_units(checklist,1700)
+    for index,part in enumerate(checklist_parts,1):
+        pages.append(f"**Checklist · part {index}/{len(checklist_parts)}**\n{part}\n\nRequired tasks gate completion; optional tasks do not.")
+    return pages
+
+
+class OnboardingPreviewView(SafeView):
+    """Read-only, private walkthrough of the configured member journey."""
+    def __init__(self,bot,guild_id,actor_id,pages):
+        super().__init__(timeout=300)
+        self.bot,self.guild_id,self.actor_id,self.pages=bot,str(guild_id),int(actor_id),list(pages)
+        self.index=0
+        self.previous.disabled=True
+        self.next.disabled=len(self.pages)<=1
+
+    async def interaction_check(self,interaction):
+        if not await super().interaction_check(interaction):return False
+        if interaction.user.id!=self.actor_id or not interaction.guild or str(interaction.guild.id)!=self.guild_id:
+            await interaction.response.send_message('Only the manager who opened this preview can use it.',ephemeral=True)
+            return False
+        if not await is_manager(interaction,self.bot.db):
+            await interaction.response.send_message('Only Manager+ can preview onboarding.',ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label='Previous',style=discord.ButtonStyle.secondary,row=0)
+    async def previous(self,interaction,button):
+        self.index=max(0,self.index-1)
+        self.previous.disabled=self.index==0
+        self.next.disabled=self.index>=len(self.pages)-1
+        await interaction.response.edit_message(content=self.pages[self.index],view=self,allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label='Next',style=discord.ButtonStyle.primary,row=0)
+    async def next(self,interaction,button):
+        self.index=min(len(self.pages)-1,self.index+1)
+        self.previous.disabled=self.index==0
+        self.next.disabled=self.index>=len(self.pages)-1
+        await interaction.response.edit_message(content=self.pages[self.index],view=self,allowed_mentions=discord.AllowedMentions.none())
+
+
 class StaffOnboardingGroup(app_commands.Group):
     def __init__(self,bot,*,name='staff-onboarding'):
         super().__init__(name=name,description='Configure and manage private staff onboarding')
@@ -132,6 +181,19 @@ class StaffOnboardingGroup(app_commands.Group):
     async def menu(self,interaction:discord.Interaction):
         from cogs.onboarding_config_ui import open_menu
         await open_menu(self.bot,interaction)
+
+    @app_commands.command(name='preview',description='Preview the member onboarding journey without changing server data')
+    async def preview(self,interaction:discord.Interaction,role:discord.Role):
+        if not await is_manager(interaction,self.db):
+            return await interaction.response.send_message('Only Manager+ can preview onboarding.',ephemeral=True)
+        if not interaction.guild or role.guild.id!=interaction.guild.id:
+            return await interaction.response.send_message('Choose a role in this server.',ephemeral=True)
+        row=await self.db.fetchone('SELECT * FROM staff_onboarding_roles WHERE guild_id=? AND role_id=?',(str(interaction.guild.id),str(role.id)))
+        if not row:return await interaction.response.send_message('Configure this trigger role first with /onboarding role.',ephemeral=True)
+        tasks=await self.db.fetchall('SELECT title,required FROM onboarding_checklist_tasks WHERE guild_id=? AND role_id=? AND active=1 ORDER BY id',(str(interaction.guild.id),str(role.id)))
+        pages=onboarding_preview_pages(role.name,row,tasks)
+        view=OnboardingPreviewView(self.bot,interaction.guild.id,interaction.user.id,pages)
+        await interaction.response.send_message(pages[0],view=view,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name='configure',description='Set onboarding, private audit and welcome channels')
     @app_commands.describe(panel_channel='Shared panel channel or private-thread parent',audit_channel='Manager-only audit channel',announcement_channel='Optional new-staff welcome channel',announce='Announce new staff when enabled',archive_on_remove='Remove notebook access when staff roles are removed',shared_panel='Post personal panels in the shared channel instead of private threads')

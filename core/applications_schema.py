@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS staff_app_settings (
  cooldown_seconds INTEGER NOT NULL DEFAULT 0, reviewer_role_ids TEXT NOT NULL DEFAULT '[]',
  accepted_role_ids TEXT NOT NULL DEFAULT '[]', trigger_onboarding INTEGER NOT NULL DEFAULT 0,
  panel_channel_id TEXT, review_channel_id TEXT, accepted_channel_id TEXT, denied_channel_id TEXT,
- instructions TEXT NOT NULL DEFAULT '', panel_message_id TEXT
+ instructions TEXT NOT NULL DEFAULT '', panel_message_id TEXT, departure_policy TEXT NOT NULL DEFAULT 'retain'
 );
 CREATE TABLE IF NOT EXISTS staff_app_questions (
  id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, position INTEGER NOT NULL,
@@ -50,4 +50,11 @@ CREATE TABLE IF NOT EXISTS staff_app_dm_outbox (
  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, resolved_by TEXT, resolution TEXT
 );
 CREATE INDEX IF NOT EXISTS staff_app_dm_outbox_pending ON staff_app_dm_outbox(state,id);
+CREATE TABLE IF NOT EXISTS staff_app_onboarding_intents (
+ guild_id TEXT NOT NULL, application_id INTEGER NOT NULL, user_id TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','processing','done','skipped')),
+ created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_error TEXT,
+ PRIMARY KEY(guild_id,application_id)
+);
+CREATE INDEX IF NOT EXISTS staff_app_onboarding_pending ON staff_app_onboarding_intents(state,updated_at,guild_id);
 """

@@ -1,9 +1,9 @@
 # Coding AI Implementation Prompt
 
-You are implementing a staff management rework in an existing Discord bot. Read every document in `docs/` before changing code, especially `EXISTING_SYSTEMS.md`, `ARCHITECTURE_AND_INTEGRATION.md`, and `MISSING_PROJECT_FILES.md`.
+You are implementing a staff management rework in an existing Discord bot. Read the current status and requirements in `docs/` before changing code, especially `WORK-IN-PROGRESS.md`, `handover/REQUIREMENTS.md`, and `handover/TEST_PLAN.md`. The old initial archive was cog-only, but this checkout includes the complete project; treat `MISSING_PROJECT_FILES.md` and the source-inspection notes as historical context, and inspect actual current code rather than requesting files already present.
 
 ## Source integrity
-The initial handoff contains the original `cogs.zip`, but not the complete project. First request the missing project files listed in `MISSING_PROJECT_FILES.md`. Do not invent missing database APIs, configuration keys, extension loading conventions, or Discord.py capabilities. Do not claim a feature is integrated or tested until it is.
+The original handoff archive did not contain the complete project, but the current repository does. Inspect the real database, configuration, permission, startup and Discord.py APIs. Do not invent APIs or claim a feature is integrated or tested until it is.
 
 ## Deliverable
 Once the complete project is available:

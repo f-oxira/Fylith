@@ -2,7 +2,7 @@
 
 > Status note: See `docs/WORK-IN-PROGRESS.md` for the latest status; it supersedes older implementation claims below.
 
-**Repository status:** local source based on v28.28, with an in-progress strike-appeal enhancement. The larger handover is not fully implemented. This guide describes the checked source and known project history, not a live server audit. No deployment, live Discord test, or diagnosis of the previously reported onboarding delivery failure is claimed.
+**Repository status:** v28.29 source update on the v28.28 baseline. This guide describes checked source and known project history, not a live server audit. No deployment, live Discord test, or diagnosis of the previously reported onboarding delivery failure is claimed.
 
 **Privacy:** this guide intentionally contains no tokens, private configuration, database contents, staff records, appeal text, or transcripts. Server owners should keep those out of source control. Discord server administrators can bypass ordinary channel permission restrictions.
 
@@ -14,14 +14,14 @@ The bot requests member, message-content and reaction intents. Its runtime data 
 
 ## 2. Status at a glance
 
-- **Existing v28.28 functionality:** available in source, with offline tests. See `V28.28-SETUP.txt` and `V28.28-RELEASE-NOTES.txt` for version-specific details.
-- **Strike appeal enhancement:** implemented in this working update and tested offline. Issuance DMs contain an appeal button; private authorised accept/deny decisions, atomic strike removal on acceptance, audit records and durable outcome-DM state have been added. These changes have not been deployed or live tested. A recovery interface for uncertain outcome DMs is not yet implemented.
-- **Staff applications:** an offline-tested database/state-machine foundation has been added, but the requested Appy-inspired system is not usable yet: it has no Discord commands, forms, review UI, permission/privacy enforcement, notification delivery or role-assignment worker. Existing ticket questions and leave-of-absence applications are different systems, not a substitute.
-- **Onboarding redesign:** `/onboarding` is now an alias of the existing `/staff-onboarding` commands. Role-specific required/optional checklist tasks, private progress and audited manager overrides have been added. Checklist progress is independent of the existing notebook/resource completion state; the guided redesign and completion integration remain incomplete.
-- **Configuration readiness:** the existing dashboard, checks and confirmation-first create-only `/config aio` exist. The requested comprehensive, resumable, cross-feature operational-readiness wizard is not complete.
-- **Cross-system integrations:** application-to-role and optional application-to-onboarding integration have not been implemented.
+- **Existing v28.28 functionality:** retained in source. See `V28.28-SETUP.txt` and `V28.28-RELEASE-NOTES.txt` for baseline setup and behavior.
+- **Strike appeals:** issuance DMs can offer an appeal; private authorised accept/deny decisions use atomic canonical strike removal and audit history. Manager commands inspect and reconcile outcome DM states. Uncertain delivery is not blindly retried.
+- **Staff applications:** `/applications` is registered but submissions are closed by default. Managers configure channels, roles and questions; applicants complete a persisted multi-step form; reviewers act only in a verified private channel. Decisions, archives, applicant DMs, role grants and optional onboarding handoffs have durable state and recovery/status commands. `/applications open` fails closed until core resources, privacy, permissions, active questions and the live panel are verified.
+- **Onboarding:** both `/onboarding` and `/staff-onboarding` remain available. Required checklist tasks gate completion in addition to legacy private notebook/resources; configured completion roles use durable intents. `/onboarding readiness` checks operational configuration, and `/onboarding preview` displays the member journey privately without making changes. The setup remains command-led and is not yet a single comprehensive guided wizard.
+- **Configuration readiness:** the existing dashboard, read-only `/config check` and confirmation-first create-only `/config aio` remain. Comprehensive readiness contracts for every feature and a resumable cross-feature setup wizard are still outstanding.
+- **Release status:** offline tests pass, but no live Discord staging test, upgrade against the operator's current database, or deployment has been performed. See `docs/WORK-IN-PROGRESS.md` for release gates.
 
-Do not treat handover requirements as a list of already delivered functionality. Review `docs/handover/REQUIREMENTS.md` and `TEST_PLAN.md` for the full remaining scope.
+The handover requirements describe the requested scope, not proof that each feature is live-verified. Review `docs/handover/REQUIREMENTS.md` and `TEST_PLAN.md` for acceptance criteria.
 
 ## 3. Configuration and safe setup
 
@@ -51,9 +51,19 @@ Existing installations retain their prior private-thread mode unless shared-pane
 
 A resource section can be edited across five ordered modal inputs of up to 4,000 Discord text units each. Long content is delivered as ordered, tracked private notebook parts. The bot avoids blindly repeating uncertain sends or edits. Inspect the destination and use the documented recovery commands only after verifying the relevant messages. The reported live non-delivery problem has not been diagnosed: offline tests do not tell us which server setting or event caused it.
 
-Managers can use `/onboarding task-add` and `task-remove` for role-specific required or optional tasks. Members with an active matching onboarding record and trigger role can view `/onboarding progress` and use `task-check`. Managers can use `task-override` with a reason, recorded in the onboarding event history. Retired tasks retain history. Progress persists in SQLite and is separate from the legacy notebook/resource completion state: it does not yet block completion or grant roles.
+Managers can use `/onboarding task-add` and `task-remove` for role-specific required or optional tasks. Members with an active matching onboarding record and trigger role can view `/onboarding progress` and use `task-check`. Managers can use `task-override` with a reason, recorded in onboarding event history. Retired tasks retain history. When required tasks are configured they gate completion alongside the existing private notebook/resources; configured completion roles are granted through durable, recoverable role intents. `/onboarding preview` privately paginates the selected role's ordered resources and checklist without creating server messages or changing stored state. Setup still spans commands plus the configuration menu; the full guided redesign and live behavior remain unverified.
 
-## 7. Strikes and private appeals
+## 7. Staff applications
+
+`/applications` is a native staff-recruitment workflow and is **closed by default**. Manager+ configures the submission panel, private review destination, accepted/denied archives, reviewer roles, optional accepted roles, cooldown and instructions with `/applications setup`. Add, edit, remove and reorder questions with `/applications questions`; `/applications questions preview` previews the configured form. Questions are delivered in multi-step Discord modals when required.
+
+Post the Apply panel with `/applications panel`. `/applications config` reports current settings and basic readiness; `/applications open` independently checks for reviewer roles, questions, panel/channel permissions, an active bot-owned panel message with controls, and private review/archive destinations before enabling submissions. If blocked, fix each reported item and rerun readiness. `/applications close` stops new submissions without deleting existing records or messages. `/applications setup` also offers an applicant-departure policy: `retain` is the default; `close_open` closes only that member's drafts/pending applications on departure while retaining their answers and audit history. Onboarding's existing `archive_on_remove` setting separately controls notebook access/history.
+
+Applicants create or resume drafts ephemerally. Saved answers are shown only to authorised reviewers in the verified private review channel. Review controls and private slash-command fallbacks request a reason for accept/deny, or request more information. Review decisions are atomic. Accepted roles are assigned only after the decision is recorded; failed or ambiguous role operations require the manager reconciliation commands. Archives and applicant DMs are separate side effects with durable states and explicit recovery. Do not blindly repost a panel, review or archive message or resend an ambiguous DM. See `/applications delivery-status`, `resolve-delivery`, `dm-status`, `resolve-dm`, `role-status` and `resolve-role` for inspection/recovery.
+
+The optional acceptance-to-onboarding integration is recorded as a durable intent and waits for configured accepted roles to apply. `/applications integration-status` shows the outcome; `/applications retry-onboarding` is an explicit manager action for a skipped handoff after correcting readiness. This path rechecks the current member and role configuration. All of this remains offline-tested only; staging privacy and delivery verification is still required.
+
+## 8. Strikes and private appeals
 
 Strikes record the affected staff member, issuer, amount, reason, expiry, active balance and audit events. The configured strike log and its permissions are required by the issuance workflow. DM delivery is optional under strike settings: a failure or uncertain DM must not cause the issuer to create a duplicate strike. Discord may block the DM.
 
@@ -63,27 +73,27 @@ A new private review message provides Accept and Deny controls. The controls rec
 
 An outcome DM is reserved after the decision commits. It can be pending, sending, sent, failed, or uncertain; an ambiguous send is not automatically retried. A manager receives the immediate state when deciding. Managers can inspect outcome delivery with `/private-strikes outcome-dms` and explicitly reconcile it with `/private-strikes resolve-outcome-dm`; uncertain sends are not blindly retried. The older `/private-strikes review` command still deliberately records `reviewed` without changing the strike; it is not equivalent to accept or deny. `/private-strikes appeal-info`, notes, delivery and resolve commands remain separate. Server administrators can bypass normal review-channel restrictions.
 
-## 8. Announcements and mentions
+## 9. Announcements and mentions
 
 `/announce config` and the dashboard manage the optional broadcast, allowed roles and users. Announcements default to no mentions; an authorised actor must opt in separately for an individual announcement. Additional Discord permissions are required for broadcasts and some role mentions. Never assume an unconfirmed announcement failed without checking the destination.
 
-## 9. Super-user and operational safety
+## 10. Super-user and operational safety
 
 The project includes audited operator/super-user controls and runtime safeguards. Access is restricted by the bot's operator checks. A previously reported Discord 403 occurred while acknowledging a super-user interaction after a DM had already succeeded; the earlier hotfix prevents cascading acknowledgement attempts but cannot grant Discord permissions. An error from Discord does not prove that the external side effect did not happen.
 
 The general recovery principle is: record intent before external side effects, inspect the actual server when the result is ambiguous, and reconcile only with appropriate permissions and a backup. Do not routinely clear reservations, repost panels, resend notices, create channels or repeat moderation actions merely because a response was lost. Sensitive channel privacy must fail closed. Automatic creation of new resources is not permission to modify or delete old ones.
 
-## 10. Validation and known limits
+## 11. Validation and known limits
 
-The original v28.28 extracted source passed 778 offline tests. This working update passed 797 offline tests, including strike-appeal, checklist and applications-foundation tests, with 42 warnings; this is not live Discord verification. On a disposable copy of the original database backup, initialization preserved row counts in 39 pre-existing tables and passed SQLite integrity checking with the additive application and checklist schema. That test is not a substitute for the operator's own current backup and staging upgrade.
+The latest local suite passed **849 tests, 11 warnings** (`.venv/bin/python -m pytest -p no:cacheprovider -q`). The mocked `Bot.setup_hook` test verifies registration of unique command roots, both onboarding aliases and `/applications` without contacting Discord. Additive migrations, workflow state transitions and recovery paths have offline coverage; that is not live Discord verification or an upgrade of the operator's current runtime database.
 
-Still needed: wire the application storage foundation into a complete Discord UI with reviewer authorisation, private delivery, multistep forms, role-assignment recovery and optional onboarding; finish the guided onboarding redesign and connect checklist requirements to completion; comprehensive readiness and resumable configuration; cross-system integration; recovery tools and acceptance/regression tests for the complete handover; live Discord testing and diagnosis of the earlier onboarding problem. The current source is an intermediate update, not a finished handover release.
+Still needed before a production release: staging-guild privacy/permission/UI/delivery testing; an upgrade and restore rehearsal on a disposable copy of the current runtime database; the complete unified onboarding configuration experience and cross-feature readiness registry; diagnosis of the reported onboarding delivery issue and review of the unresolved giveaway-winner job against actual server state; then deployment and command-sync verification through the operator's process. This repository has not been deployed.
 
-## 11. Project and handover files
+## 12. Project and handover files
 
 - `README.md` — source status and safety notes.
-- `V28.28-SETUP.txt` — detailed configuration and operational recovery guidance for the baseline.
-- `V28.28-RELEASE-NOTES.txt` — what changed in the baseline.
+- `V28.29-SETUP.txt` and `V28.29-RELEASE-NOTES.txt` — latest source-update setup and change notes; staging/deployment gates still apply.
+- `V28.28-SETUP.txt` and `V28.28-RELEASE-NOTES.txt` — baseline configuration and release history.
 - `docs/handover/REQUIREMENTS.md` and `TEST_PLAN.md` — outstanding requested behaviour and acceptance criteria.
 - `docs/handover/ARCHITECTURE_AND_INTEGRATION.md` — intended integration design and safety constraints.
 - `cogs/strikes.py`, `cogs/private_strikes.py`, `core/private_review_schema.py` — strike and appeal code in this update.

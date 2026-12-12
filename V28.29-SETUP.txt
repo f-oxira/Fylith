@@ -1,0 +1,26 @@
+v28.29 — STAFF APPLICATIONS AND ONBOARDING SETUP
+
+IMPORTANT: This is a source update, not a deployment. Back up the full runtime data directory and verify a restore before any upgrade. Test first in a private staging guild and a disposable copy of the current database. This version has not been live-Discord tested or deployed from this repository. Keep the previous working release available.
+
+APPLICATIONS — CLOSED BY DEFAULT
+
+1. Ensure the bot's Manage Roles permission and role hierarchy are correct before assigning accepted roles. Configure channels and roles with `/applications setup`: submission panel, private review channel, private accepted and denied archive channels, at least one reviewer role, and at least one accepted staff role. Configure cooldown, onboarding handoff, applicant instructions and departure policy (`retain` by default, or `close_open` to close active applications while preserving answers and audit history) as desired.
+2. Review the effective channel permissions. The review and archive channels must be private to configured reviewers/managers and accessible to the bot; Discord administrators/owners can bypass channel restrictions. Configure one or more questions with `/applications questions add`, then inspect, reorder and preview them. Forms support up to 25 configured questions, delivered in steps of at most five modal inputs.
+3. Post the panel with `/applications panel`. Check `/applications config`. Run `/applications open`; it performs separate live readiness checks and remains closed if any required configuration, privacy, permissions or panel controls cannot be verified. Fix blockers and rerun. Use `/applications close` to stop new submissions; saved records/messages are retained.
+4. Applicants click Apply and complete/resume their ephemeral draft. Answers are stored and shown only to authorised reviewers in the verified private review channel. Accept/deny requires a reason; requested information preserves the original answer history. Do not copy application answers into public channels or logs.
+5. After a decision, inspect role effects with `/applications role-status`, applicant notification states with `/applications dm-status`, and message sends with `/applications delivery-status`. Reconcile only after inspecting the real Discord state: `/applications resolve-role`, `resolve-dm`, and `resolve-delivery` are manager recovery paths. Do not blindly retry uncertain sends or role operations.
+6. If optional onboarding integration is enabled, acceptance records a durable handoff. `/applications integration-status` reports its state. A manager may use `/applications retry-onboarding` only after correcting the reason it was skipped; current onboarding enabled/baselined state and current membership/trigger roles are checked again.
+
+ONBOARDING
+
+1. Open `/onboarding menu` for saved setup progress and role/resource controls. The configuration is persisted; reopen the menu after a restart to resume. Use Guided setup steps for the recommended order.
+2. Configure the panel parent and separately private manager audit destination using `/onboarding configure`. Choose private-thread mode or the explicitly understood shared-panel mode. Administrators bypass ordinary channel restrictions.
+3. Add each trigger role and its private notebook category with `/onboarding role`. Edit welcome, guide, rules, training, responsibilities and support in the menu. Required sections (welcome, guide, rules, training) must be ready. The Preview member journey button or `/onboarding preview` privately displays resources and checklist pages; it makes no server-side changes.
+4. Optionally configure role-specific required and optional checklist tasks using `/onboarding task-add`; optional completion roles use `/onboarding completion-roles`. Required tasks, private notebook and resource delivery gate completion. Completion-role failures or ambiguous operations require manager inspection/recovery.
+5. Run `/onboarding readiness`; address blockers before `/onboarding enable`. Use `/onboarding status` and the recovery commands for unresolved delivery. Never retry uncertain message operations without inspecting the destination.
+
+DATABASE AND RELEASE CHECKS
+
+Migrations in this source are additive and run during normal database initialization. Offline tests exercise synthetic/legacy schema upgrades and preserve existing rows, but the operator must still test a current database copy and backup/restore procedure. Do not run an unreviewed upgrade on production.
+
+Run `.venv/bin/python -m pytest -p no:cacheprovider -q` and the compile check documented in `docs/WORK-IN-PROGRESS.md`. The mocked bot-registration smoke test does not contact Discord and cannot validate live permissions, interactions, delivery or deployment. Before production: run the complete `docs/handover/TEST_PLAN.md` in staging; verify command sync and health after deployment; investigate the reported onboarding non-delivery and the unresolved giveaway-winner job using actual server state. No claim that either issue is fixed is made.

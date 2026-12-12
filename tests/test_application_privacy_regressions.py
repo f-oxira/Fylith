@@ -1,10 +1,30 @@
-"""Privacy checks for the experimental, currently unregistered application cog."""
+"""Privacy and fail-closed readiness regression checks for applications."""
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from cogs.applications import Applications
+
+
+def test_config_readiness_requires_manage_roles_for_acceptance():
+    class Role:
+        managed=False
+        name='Staff'
+        def is_default(self):return False
+        def __ge__(self,other):return False
+    member=SimpleNamespace(guild_permissions=SimpleNamespace(manage_roles=False),top_role=Role())
+    guild=SimpleNamespace(get_channel=lambda _:None,get_role=lambda _:Role(),me=member)
+    service=Applications(SimpleNamespace(db=object()))
+    issues=service._config_issues(guild,{'panel_channel_id':None,'review_channel_id':None,'accepted_role_ids':['123'],'reviewer_role_ids':['456']})
+    assert any('Manage Roles' in issue for issue in issues)
+
+
+def test_config_readiness_flags_deleted_reviewer_role():
+    service=Applications(SimpleNamespace(db=object()))
+    guild=SimpleNamespace(get_channel=lambda _:None,get_role=lambda _:None,me=None)
+    issues=service._config_issues(guild,{'panel_channel_id':None,'review_channel_id':None,'accepted_role_ids':[],'reviewer_role_ids':['123']})
+    assert any('reviewer role' in issue.lower() and 'no longer exists' in issue.lower() for issue in issues)
 
 
 @pytest.mark.asyncio
