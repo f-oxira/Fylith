@@ -43,4 +43,11 @@ CREATE TABLE IF NOT EXISTS staff_app_message_intents (
  actor_id TEXT NOT NULL, resolved_by TEXT, resolution TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS staff_app_message_active ON staff_app_message_intents(guild_id,kind,subject_id) WHERE state != 'missing';
+CREATE TABLE IF NOT EXISTS staff_app_dm_outbox (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, application_id INTEGER NOT NULL,
+ user_id TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+ state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','sending','sent','failed','uncertain','resolved')),
+ created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, resolved_by TEXT, resolution TEXT
+);
+CREATE INDEX IF NOT EXISTS staff_app_dm_outbox_pending ON staff_app_dm_outbox(state,id);
 """

@@ -453,14 +453,11 @@ class PrivateStrikeGroup(app_commands.Group):
         if not rows:embed.description+='\nNo notes on this page.'
         await interaction.response.send_message(embed=embed,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
-    @app_commands.command(name='review',description='Record a decision on a private appeal without changing the strike')
+    @app_commands.command(name='review',description='Deprecated: use decide to accept or deny an appeal')
     async def review(self, interaction: discord.Interaction, appeal_id: int, note: str):
         if not await is_manager(interaction,self.db):
             return await interaction.response.send_message('Only Manager+ can review appeals.',ephemeral=True)
-        note=note.strip()
-        if not 1<=len(note)<=1200:return await interaction.response.send_message('Enter a review note of 1–1200 characters.',ephemeral=True)
-        changed=await self.db.execute_changed("UPDATE private_strike_appeals SET status='reviewed',reviewer_id=?,review_note=?,reviewed_at=? WHERE guild_id=? AND id=? AND status='pending'",(str(interaction.user.id),note,now_epoch(),str(interaction.guild.id),appeal_id))
-        await interaction.response.send_message('Appeal reviewed. The strike was not changed.' if changed else 'Pending appeal not found.',ephemeral=True)
+        await interaction.response.send_message('This action no longer changes appeal status. Use /private-strikes decide, choose Accepted or Denied, and provide a decision note.',ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name='decide',description='Accept or deny a pending strike appeal')
     @app_commands.choices(decision=[app_commands.Choice(name='Accept and remove strike',value='accepted'),app_commands.Choice(name='Deny and keep strike',value='denied')])

@@ -405,6 +405,8 @@ class Applications(commands.Cog):
         self.db = bot.db
         self._role_task: asyncio.Task | None = None
         self._panel_locks = {}
+        self._delivery_locks = {}
+        self._role_locks = {}
 
     async def _respond(self, interaction: discord.Interaction, message: str, **kwargs):
         kwargs.setdefault('ephemeral', True)
@@ -469,15 +471,42 @@ class Applications(commands.Cog):
             return None, 'Archive channel privacy or bot access could not be verified.'
         return channel, None
 
-    async def _dm_user(self, user_id: int, *, embed: discord.Embed = None, content: str = None):
-        try:
-            user = self.bot.get_user(int(user_id)) or await self.bot.fetch_user(int(user_id))
-            await user.send(content=content, embed=embed, allowed_mentions=discord.AllowedMentions.none())
-            return 'sent'
-        except discord.Forbidden:
-            return 'failed'
-        except Exception:
-            return 'failed'
+    async def _deliver_application_dms(self, guild, application_id=None):
+        """Claim each notification before sending; never retry ambiguous sends."""
+        from core.application_dm_delivery import claim, finish
+        query = "SELECT id FROM staff_app_dm_outbox WHERE guild_id=? AND state='pending'"
+        args = [str(guild.id)]
+        if application_id is not None:
+            query += ' AND application_id=?'
+            args.append(int(application_id))
+        query += ' ORDER BY id LIMIT 25'
+        rows = await self.db.fetchall(query, tuple(args))
+        for item in rows:
+            row = await claim(self.db, guild.id, item['id'])
+            if not row:
+                continue
+            try:
+                user = self.bot.get_user(int(row['user_id'])) or await self.bot.fetch_user(int(row['user_id']))
+            except Exception:
+                await finish(self.db, guild.id, row['id'], 'failed')
+                continue
+            if row['kind'] == 'submitted':
+                title = f"Application #{row['application_id']} submitted"
+                text = f'Your staff application in **{guild.name}** was submitted and is pending review.'
+            elif row['kind'] == 'information_requested':
+                title = f"Application #{row['application_id']} — information requested"
+                text = f"A reviewer asked for more information about your application in **{guild.name}**.\n\n{_trim(row['detail'], 1500)}\n\nReturn to the application panel and click Apply to respond."
+            else:
+                title = f"Application #{row['application_id']} {row['kind']}"
+                text = f"Your staff application in **{guild.name}** was **{row['kind']}**.\n\nReason: {_trim(row['detail'], 1500)}"
+            try:
+                await user.send(embed=discord.Embed(title=title, description=text, color=0x5865f2), allowed_mentions=discord.AllowedMentions.none())
+            except discord.Forbidden:
+                await finish(self.db, guild.id, row['id'], 'failed')
+            except Exception:
+                await finish(self.db, guild.id, row['id'], 'uncertain')
+            else:
+                await finish(self.db, guild.id, row['id'], 'sent')
 
     def _config_issues(self, guild: discord.Guild, settings: dict) -> list[str]:
         issues = []
@@ -592,6 +621,82 @@ class Applications(commands.Cog):
             except (discord.HTTPException, discord.ClientException, asyncio.TimeoutError, ValueError, TypeError):
                 return 'Could not verify the original channel and message history; nothing changed.'
 
+    def _delivery_lock(self, guild_id, application_id, kind):
+        return self._delivery_locks.setdefault((str(guild_id), int(application_id), kind), asyncio.Lock())
+
+    async def _post_application_message(self, guild, app, settings, kind, actor_id):
+        """Post a private message only after reserving a durable delivery intent."""
+        from core.application_delivery import reserve_application_message, record_application_message, mark_uncertain
+        async with self._delivery_lock(guild.id, app['id'], kind):
+            if kind == 'review':
+                channel, err = await self._safe_review_channel(guild, settings)
+            else:
+                target = settings.get('accepted_channel_id') if app['status'] == 'accepted' else settings.get('denied_channel_id')
+                channel, err = await self._archive_channel(guild, target, settings)
+            if channel is None:
+                return False, err or 'Destination is not available.'
+            intent = await reserve_application_message(self.db, guild.id, app['id'], kind, channel.id, actor_id)
+            if not intent:
+                return False, 'A message is already recorded, the application changed, or a previous send needs manager review.'
+            embed = application_embed(app, guild=guild)
+            embed.set_footer(text=intent['marker'])
+            view = ApplicationReviewView(self.bot, guild.id, int(app['id'])) if kind == 'review' else None
+            try:
+                message = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                await mark_uncertain(self.db, guild.id, intent['id'])
+                log.warning('Application %s %s delivery is unconfirmed in guild %s', app['id'], kind, guild.id)
+                return False, 'Delivery is unconfirmed. Inspect the destination and resolve the operation; do not retry blindly.'
+            try:
+                saved = await record_application_message(self.db, guild.id, intent['id'], channel.id, message.id)
+            except Exception:
+                log.exception('Application %s %s delivery could not be recorded', app['id'], kind)
+                return False, 'Message sent but saving was unconfirmed; inspect and resolve the operation.'
+            if not saved:
+                return False, 'Message sent but configuration changed; inspect and resolve the operation.'
+            if view:
+                self.bot.add_view(view, message_id=message.id)
+            return True, None
+
+    async def resolve_application_message(self, guild, application_id, kind, actor_id, *, message_id=None, confirm_missing=False, confirm_interrupted=False):
+        from core.application_delivery import record_application_message, confirm_application_message_missing
+        if kind not in ('review', 'archive') or bool(message_id) == bool(confirm_missing):
+            return 'Choose review or archive, and provide either a message ID or confirm missing.'
+        async with self._delivery_lock(guild.id, application_id, kind):
+            intent = await self.db.fetchone("SELECT * FROM staff_app_message_intents WHERE guild_id=? AND kind=? AND subject_id=? AND state IN ('sending','uncertain')", (str(guild.id), kind, str(int(application_id))))
+            if not intent:
+                return 'There is no unresolved operation of that kind.'
+            if intent['state'] == 'sending' and not confirm_interrupted:
+                return 'The send may still be running. After stopping all other bot instances and restarting, explicitly confirm the interrupted operation.'
+            try:
+                channel = await guild.fetch_channel(int(intent['destination_id']))
+                settings = await apps.ensure_settings(self.db, guild.id)
+                cfg = await load_config(self.db, str(guild.id))
+                if not await safe_review_channel(guild, channel, cfg, settings):
+                    return 'Cannot verify privacy and access to the original channel; nothing changed.'
+                if confirm_missing:
+                    if intent['message_id']:
+                        return 'A message ID is recorded. Inspect that message instead.'
+                    async for message in channel.history(limit=None):
+                        if message.author.id == self.bot.user.id and any(e.footer and e.footer.text == intent['marker'] for e in message.embeds):
+                            return 'A matching message exists. Inspect it and provide its ID.'
+                    changed = await confirm_application_message_missing(self.db, guild.id, intent['id'], actor_id)
+                    return 'After inspection, the operation was recorded missing. A new send can be requested.' if changed else 'The operation changed; inspect again.'
+                if not str(message_id).isdigit():
+                    return 'Provide a numeric message ID.'
+                message = await channel.fetch_message(int(message_id))
+                if message.author.id != self.bot.user.id or not any(e.footer and e.footer.text == intent['marker'] for e in message.embeds):
+                    return 'That is not the expected bot-owned message.'
+                if not await record_application_message(self.db, guild.id, intent['id'], channel.id, message.id, resolver_id=actor_id):
+                    return 'Configuration or the stored application conflicts; nothing was replaced.'
+                if kind == 'review':
+                    app = await apps.get_application(self.db, guild.id, application_id)
+                    if app and app['status'] in ('pending', 'information_requested'):
+                        self.bot.add_view(ApplicationReviewView(self.bot, guild.id, application_id), message_id=message.id)
+                return 'Verified message recorded without changing or deleting it.'
+            except (discord.HTTPException, discord.ClientException, asyncio.TimeoutError, ValueError, TypeError):
+                return 'Could not verify the original channel and message history; nothing changed.'
+
     async def start_or_resume(self, interaction: discord.Interaction):
         guild = interaction.guild
         member = interaction.user
@@ -651,33 +756,15 @@ class Applications(commands.Cog):
         app = await apps.get_application(self.db, guild.id, draft['id'])
         if not app:
             return 'Application was submitted but could not be loaded.'
-        # post review message
-        review_channel, review_err = await self._safe_review_channel(guild, settings)
-        review_msg = None
-        if review_channel is not None:
-            embed = application_embed(app, guild=guild)
-            embed.add_field(name='Review', value='Only authorised reviewers may use these controls.', inline=False)
-            view = ApplicationReviewView(self.bot, guild.id, int(app['id']))
-            try:
-                review_msg = await review_channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
-                await apps.set_review_message(self.db, guild.id, app['id'], review_channel.id, review_msg.id)
-                self.bot.add_view(view, message_id=review_msg.id)
-            except Exception:
-                log.exception('Failed to post application review message for app %s', app['id'])
-                review_err = 'The application was saved but the review message could not be posted. A manager should check the review channel and bot permissions.'
-        else:
-            review_err = review_err or 'Review channel is not configured.'
+        # The application is already durable. Message creation is separately
+        # reserved so an ambiguous Discord response cannot lead to duplicates.
+        posted, review_err = await self._post_application_message(guild, app, settings, 'review', member.id)
 
-        # DM applicant confirmation (best-effort)
-        dm_state = await self._dm_user(member.id, embed=discord.Embed(
-            title=f'Application #{app["id"]} submitted',
-            description=f'Your staff application in **{guild.name}** was submitted and is pending review.\n\nYou will be notified when a decision is made (if your DMs are open).',
-            color=0x5865f2,
-        ))
-        await apps.set_dm_state(self.db, guild.id, app['id'], 'applicant_dm_state', dm_state)
+        # The confirmation was enqueued atomically with submission.
+        await self._deliver_application_dms(guild, app['id'])
 
         # if review posting failed, leave a visible note in response
-        if review_msg is None:
+        if not posted:
             # Mark for manager attention via log channel? Avoid leaking answers. Just log server-side.
             log.warning('Application %s submitted in guild %s but review message was not posted: %s', app['id'], guild.id, review_err)
             return f"Application #{app['id']} submitted. Managers have not been notified automatically because the review channel is not available ({review_err})."
@@ -734,21 +821,7 @@ class Applications(commands.Cog):
             return False
 
     async def _archive_application(self, guild: discord.Guild, app: dict, settings: dict):
-        target_id = settings.get('accepted_channel_id') if app.get('status') == 'accepted' else settings.get('denied_channel_id')
-        if not target_id:
-            return False, 'No archive channel configured.'
-        channel, err = await self._archive_channel(guild, target_id, settings)
-        if channel is None:
-            return False, err
-        # archive should not mention anyone
-        embed = application_embed(app, guild=guild)
-        embed.title = f"Staff application #{app['id']} ({app.get('status')})"
-        try:
-            msg = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-            await apps.set_archive_message(self.db, guild.id, app['id'], channel.id, msg.id)
-            return True, None
-        except Exception:
-            return False, 'Failed to post archive message.'
+        return await self._post_application_message(guild, app, settings, 'archive', app.get('reviewer_id') or app['user_id'])
 
     async def handle_request_info(self, interaction: discord.Interaction, application_id: int, note: str):
         if not await self._can_review_interaction(interaction, application_id):
@@ -767,13 +840,9 @@ class Applications(commands.Cog):
         app = await apps.get_application(self.db, interaction.guild.id, application_id)
         # update review message
         await self._refresh_review_message(interaction.guild, app, view=ApplicationReviewView(self.bot, interaction.guild.id, application_id))
-        # DM applicant
-        dm_state = await self._dm_user(int(app['user_id']), embed=discord.Embed(
-            title=f'Application #{app["id"]} — information requested',
-            description=f'A reviewer asked for more information about your application in **{interaction.guild.name}**.\n\n**Request:**\n{_trim(note, 1500)}\n\nReturn to the application panel and click Apply to respond.',
-            color=0x3498db,
-        ))
-        await apps.set_dm_state(self.db, interaction.guild.id, application_id, 'applicant_dm_state', dm_state)
+        await self._deliver_application_dms(interaction.guild, application_id)
+        current = await apps.get_application(self.db, interaction.guild.id, application_id)
+        dm_state = current['applicant_dm_state']
         await self._respond(interaction, f'Information requested from the applicant. DM status: {dm_state}.')
 
     async def handle_info_response(self, interaction: discord.Interaction, application_id: int, response: str):
@@ -831,17 +900,9 @@ class Applications(commands.Cog):
         # archive
         archived, archive_err = await self._archive_application(interaction.guild, app, settings)
 
-        # DM applicant
-        if decision == 'accepted':
-            dm_text = f'Your staff application #{app["id"]} in **{interaction.guild.name}** was **accepted**.\n\nReason: {_trim(reason, 1500)}'
-        else:
-            dm_text = f'Your staff application #{app["id"]} in **{interaction.guild.name}** was **denied**.\n\nReason: {_trim(reason, 1500)}'
-        dm_state = await self._dm_user(int(app['user_id']), embed=discord.Embed(
-            title=f'Application #{app["id"]} {decision}',
-            description=dm_text,
-            color=0x2ecc71 if decision == 'accepted' else 0xe74c3c,
-        ))
-        await apps.set_dm_state(self.db, interaction.guild.id, application_id, 'decision_dm_state', dm_state)
+        await self._deliver_application_dms(interaction.guild, application_id)
+        current = await apps.get_application(self.db, interaction.guild.id, application_id)
+        dm_state = current['decision_dm_state']
 
         role_result = 'no roles configured'
         if decision == 'accepted':
@@ -868,7 +929,12 @@ class Applications(commands.Cog):
         except Exception:
             pass
 
-    async def apply_role_intents_for_application(self, guild: discord.Guild, application_id: int) -> str:
+    async def apply_role_intents_for_application(self, guild: discord.Guild, application_id: int, *, retry_failed=False) -> str:
+        lock = self._role_locks.setdefault((str(guild.id), int(application_id)), asyncio.Lock())
+        async with lock:
+            return await self._apply_role_intents(guild, application_id, retry_failed=retry_failed)
+
+    async def _apply_role_intents(self, guild, application_id, *, retry_failed=False):
         app = await apps.get_application(self.db, guild.id, application_id)
         if not app or app.get('status') != 'accepted':
             return 'not accepted'
@@ -877,12 +943,11 @@ class Applications(commands.Cog):
         if not intents:
             await apps.set_role_apply_state(self.db, guild.id, application_id, 'no_roles', None)
             return 'no roles configured'
-        member = guild.get_member(int(app['user_id']))
-        if member is None:
-            try:
-                member = await guild.fetch_member(int(app['user_id']))
-            except Exception:
-                member = None
+        try:
+            # Reconcile against current Discord membership, not a stale cache.
+            member = await guild.fetch_member(int(app['user_id']))
+        except Exception:
+            member = None
         if member is None:
             await apps.set_role_apply_state(self.db, guild.id, application_id, 'member_missing', 'Member not found in server.')
             for it in intents:
@@ -894,6 +959,9 @@ class Applications(commands.Cog):
         for it in intents:
             if it['state'] == 'applied':
                 applied += 1
+                continue
+            if it['state'] != 'pending' and not (retry_failed and it['state'] == 'failed'):
+                failed += 1
                 continue
             role = guild.get_role(int(it['role_id']))
             if role is None:
@@ -912,6 +980,10 @@ class Applications(commands.Cog):
                 await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'applied', None)
                 applied += 1
                 continue
+            changed = await self.db.execute_changed("UPDATE staff_app_role_intents SET state='applying',updated_at=? WHERE guild_id=? AND application_id=? AND role_id=? AND state=?", (now_epoch(), str(guild.id), int(application_id), it['role_id'], it['state']))
+            if not changed:
+                failed += 1
+                continue
             try:
                 await member.add_roles(role, reason=f"Accepted staff application #{application_id}")
                 await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'applied', None)
@@ -919,22 +991,71 @@ class Applications(commands.Cog):
             except discord.Forbidden:
                 await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'failed', 'Forbidden (check role hierarchy/permissions).')
                 failed += 1
-            except discord.HTTPException as e:
-                # idempotent action; safe to retry later
-                await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'failed', f'Discord API error: {e.__class__.__name__}')
-                failed += 1
-            except Exception as e:
-                await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'failed', f'Error: {e.__class__.__name__}')
+            except Exception:
+                await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'uncertain', 'Assignment unconfirmed; inspect member roles before resolving.')
                 failed += 1
         state = 'applied' if failed == 0 else ('partial' if applied > 0 else 'failed')
         await apps.set_role_apply_state(self.db, guild.id, application_id, state, None if failed == 0 else f'{failed} role(s) need attention')
         return f'{applied} applied, {failed} failed'
 
+    async def resolve_role_intent(self, guild, application_id, role_id, actor_id, *, retry_if_missing=False, confirm_interrupted=False):
+        lock = self._role_locks.setdefault((str(guild.id), int(application_id)), asyncio.Lock())
+        async with lock:
+            row = await self.db.fetchone("SELECT i.*,a.status FROM staff_app_role_intents i JOIN staff_applications a ON a.guild_id=i.guild_id AND a.id=i.application_id WHERE i.guild_id=? AND i.application_id=? AND i.role_id=?", (str(guild.id), int(application_id), str(role_id)))
+            if not row or row['status'] != 'accepted' or row['state'] not in ('applying', 'uncertain', 'failed'):
+                return 'No failed or unconfirmed assignment for an accepted application.'
+            if row['state'] == 'applying' and not confirm_interrupted:
+                return 'Assignment may still be running. Stop all other bot instances and confirm it was interrupted first.'
+            if row['state'] == 'failed' and not retry_if_missing:
+                return 'This assignment failed definitively. Explicitly request retry after inspecting the member and bot permissions.'
+            role = guild.get_role(int(role_id))
+            if role is None:
+                return 'Role no longer exists; nothing changed.'
+            try:
+                member = await guild.fetch_member(int(row['user_id']))
+            except (discord.HTTPException, discord.ClientException, asyncio.TimeoutError):
+                return 'Could not verify current member roles; nothing changed.'
+            if role in member.roles:
+                new_state = 'applied'
+            elif retry_if_missing:
+                new_state = 'pending'
+            else:
+                return 'Role is currently absent. After review, explicitly request retry if appropriate.'
+            async with self.db._lock:
+                c = self.db._conn
+                try:
+                    c.execute('BEGIN IMMEDIATE')
+                    changed = c.execute("UPDATE staff_app_role_intents SET state=?,updated_at=?,error=NULL WHERE guild_id=? AND application_id=? AND role_id=? AND state=?", (new_state, now_epoch(), str(guild.id), int(application_id), str(role_id), row['state'])).rowcount
+                    if changed:
+                        c.execute('INSERT INTO staff_app_events(guild_id,application_id,actor_id,kind,created_at) VALUES(?,?,?,?,?)', (str(guild.id), int(application_id), str(actor_id), 'role_reconciled_'+new_state, now_epoch()))
+                        states = [r['state'] for r in c.execute('SELECT state FROM staff_app_role_intents WHERE guild_id=? AND application_id=?', (str(guild.id), int(application_id))).fetchall()]
+                        if states and all(state == 'applied' for state in states):
+                            summary, error = 'applied', None
+                        elif 'applied' in states:
+                            summary, error = 'partial', 'One or more role assignments need attention.'
+                        else:
+                            summary, error = 'failed', 'One or more role assignments need attention.'
+                        c.execute('UPDATE staff_applications SET role_apply_state=?,role_apply_error=?,updated_at=? WHERE guild_id=? AND id=?', (summary, error, now_epoch(), str(guild.id), int(application_id)))
+                    c.commit()
+                except Exception:
+                    c.rollback(); raise
+            if not changed:
+                return 'Operation changed; inspect again.'
+            return 'Verified current member role; assignment recorded.' if new_state == 'applied' else 'Role absent after inspection; a retry was explicitly queued.'
+
     async def _role_worker(self):
         await self.bot.wait_until_ready()
         while not self.bot.is_closed():
             try:
-                rows = await self.db.fetchall("SELECT DISTINCT guild_id, application_id FROM staff_app_role_intents WHERE state IN ('pending','failed') ORDER BY updated_at IS NULL DESC, updated_at ASC LIMIT 25")
+                if getattr(getattr(self.bot, 'runtime', None), 'emergency', False):
+                    await asyncio.sleep(60)
+                    continue
+                dm_guilds = await self.db.fetchall("SELECT DISTINCT guild_id FROM staff_app_dm_outbox WHERE state='pending' ORDER BY guild_id LIMIT 25")
+                for row in dm_guilds:
+                    guild = self.bot.get_guild(int(row['guild_id']))
+                    if guild:
+                        await self._deliver_application_dms(guild)
+                rows = await self.db.fetchall("SELECT DISTINCT guild_id, application_id FROM staff_app_role_intents WHERE state='pending' ORDER BY updated_at IS NULL DESC, updated_at ASC LIMIT 25")
                 for row in rows:
                     # only process accepted applications
                     app = await self.db.fetchone('SELECT status FROM staff_applications WHERE guild_id=? AND id=?', (row['guild_id'], row['application_id']))
@@ -1255,8 +1376,8 @@ class ApplicationsGroup(app_commands.Group):
             return await interaction.response.send_message('Only accepted applications can have roles applied.', ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
         service = self.bot.get_cog('Applications')
-        result = await service.apply_role_intents_for_application(interaction.guild, application_id)
-        await interaction.followup.send(f'Role reconciliation result: {result}', ephemeral=True)
+        result = await service.apply_role_intents_for_application(interaction.guild, application_id, retry_failed=True)
+        await interaction.followup.send(f'Role reconciliation result: {result}. Uncertain or interrupted operations require explicit review.', ephemeral=True)
 
     @app_commands.command(name='decide', description='Decide an application (fallback when review message is unavailable)')
     @app_commands.choices(decision=[app_commands.Choice(name='Accept', value='accepted'), app_commands.Choice(name='Deny', value='denied')])
@@ -1317,16 +1438,87 @@ class ApplicationsGroup(app_commands.Group):
         service = self.bot.get_cog('Applications')
         if service is None:
             return await interaction.response.send_message('Application service unavailable.', ephemeral=True)
-        channel, err = await service._safe_review_channel(interaction.guild, settings)
-        if channel is None:
-            return await interaction.response.send_message(err or 'Review channel is not available.', ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
-        embed = application_embed(app, guild=interaction.guild)
-        view = ApplicationReviewView(self.bot, interaction.guild.id, int(app['id']))
-        try:
-            msg = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
-            await apps.set_review_message(self.bot.db, interaction.guild.id, app['id'], channel.id, msg.id)
-            self.bot.add_view(view, message_id=msg.id)
-        except Exception:
-            return await interaction.followup.send('Failed to post the review message.', ephemeral=True)
-        await interaction.followup.send(f"Review message posted for application #{app['id']} in {channel.mention}.", ephemeral=True)
+        posted, error = await service._post_application_message(interaction.guild, app, settings, 'review', interaction.user.id)
+        await interaction.followup.send('Review message posted.' if posted else (error or 'Review message not posted.'), ephemeral=True)
+
+    @app_commands.command(name='delivery-status', description='Inspect application message delivery operations')
+    async def delivery_status(self, interaction: discord.Interaction, application_id: int):
+        if not await self._manager_only(interaction):
+            return
+        rows = await self.bot.db.fetchall("SELECT kind,destination_id,state,message_id,updated_at FROM staff_app_message_intents WHERE guild_id=? AND subject_id=? AND kind IN ('review','archive') ORDER BY id DESC LIMIT 10", (str(interaction.guild.id), str(application_id)))
+        if not rows:
+            return await interaction.response.send_message('No delivery operations recorded for this application.', ephemeral=True)
+        text = '\n'.join(f"{r['kind']}: {r['state']} · channel {r['destination_id']} · message {r['message_id'] or 'unknown'}" for r in rows)
+        await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='resolve-delivery', description='Resolve an unconfirmed private application message')
+    @app_commands.choices(kind=[app_commands.Choice(name='Review', value='review'), app_commands.Choice(name='Archive', value='archive')])
+    @app_commands.describe(message_id='ID of the inspected matching bot message', confirm_missing='Confirm you inspected the destination and the message is missing', confirm_interrupted='Confirm all other bot instances are stopped and this send was interrupted')
+    async def resolve_delivery(self, interaction: discord.Interaction, application_id: int, kind: app_commands.Choice[str], message_id: str = None, confirm_missing: bool = False, confirm_interrupted: bool = False):
+        if not await self._manager_only(interaction):
+            return
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.response.send_message('Application service unavailable.', ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await service.resolve_application_message(interaction.guild, application_id, kind.value, interaction.user.id, message_id=message_id, confirm_missing=confirm_missing, confirm_interrupted=confirm_interrupted)
+        await interaction.followup.send(result, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='post-archive', description='Post a missing application decision archive')
+    async def post_archive(self, interaction: discord.Interaction, application_id: int):
+        if not await self._manager_only(interaction):
+            return
+        app = await apps.get_application(self.bot.db, interaction.guild.id, application_id)
+        if not app or app['status'] not in ('accepted', 'denied'):
+            return await interaction.response.send_message('A decided application is required.', ephemeral=True)
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.response.send_message('Application service unavailable.', ephemeral=True)
+        settings = await apps.ensure_settings(self.bot.db, interaction.guild.id)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        posted, error = await service._post_application_message(interaction.guild, app, settings, 'archive', interaction.user.id)
+        await interaction.followup.send('Archive posted.' if posted else (error or 'Archive not posted.'), ephemeral=True)
+
+    @app_commands.command(name='dm-status', description='Inspect applicant DM delivery states')
+    async def dm_status(self, interaction: discord.Interaction, application_id: int):
+        if not await self._manager_only(interaction):
+            return
+        rows = await self.bot.db.fetchall('SELECT id,kind,state FROM staff_app_dm_outbox WHERE guild_id=? AND application_id=? ORDER BY id DESC LIMIT 15', (str(interaction.guild.id), application_id))
+        text = '\n'.join(f"#{r['id']} · {r['kind']} · {r['state']}" for r in rows) or 'No notification records.'
+        await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='resolve-dm', description='Review an application notification delivery')
+    @app_commands.choices(action=[app_commands.Choice(name='Retry definite failure', value='retry_failed'), app_commands.Choice(name='Mark manually resolved', value='mark_resolved')])
+    @app_commands.describe(confirm_interrupted='Confirm other bot instances are stopped and a sending operation was interrupted')
+    async def resolve_dm(self, interaction: discord.Interaction, delivery_id: int, action: app_commands.Choice[str], confirm_interrupted: bool = False):
+        if not await self._manager_only(interaction):
+            return
+        from core.application_dm_delivery import resolve
+        changed = await resolve(self.bot.db, interaction.guild.id, delivery_id, interaction.user.id, action.value, confirm_interrupted=confirm_interrupted)
+        await interaction.response.send_message('Delivery state updated. Ambiguous sends are not retried automatically.' if changed else 'State or confirmation did not permit that action; inspect delivery status first.', ephemeral=True)
+
+    @app_commands.command(name='role-status', description='Inspect acceptance role assignment states')
+    async def role_status(self, interaction: discord.Interaction, application_id: int):
+        if not await self._manager_only(interaction):
+            return
+        rows = await self.bot.db.fetchall('SELECT role_id,state,error FROM staff_app_role_intents WHERE guild_id=? AND application_id=? ORDER BY role_id', (str(interaction.guild.id), application_id))
+        if not rows:
+            return await interaction.response.send_message('No acceptance role assignments recorded.', ephemeral=True)
+        summary = await self.bot.db.fetchone('SELECT role_apply_state,role_apply_error FROM staff_applications WHERE guild_id=? AND id=?', (str(interaction.guild.id), application_id))
+        text = '\n'.join(f"<@&{r['role_id']}> · {r['state']}" + (f" · {r['error']}" if r['error'] else '') for r in rows)
+        if summary:
+            text = f"Overall: {summary['role_apply_state']}\n" + text
+        await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name='resolve-role', description='Reconcile or explicitly retry an acceptance role assignment')
+    @app_commands.describe(retry_if_missing='Explicitly queue a retry after verifying the role is absent; required for a definite failure', confirm_interrupted='Confirm other bot instances are stopped and the assignment was interrupted')
+    async def resolve_role(self, interaction: discord.Interaction, application_id: int, role: discord.Role, retry_if_missing: bool = False, confirm_interrupted: bool = False):
+        if not await self._manager_only(interaction):
+            return
+        service = self.bot.get_cog('Applications')
+        if service is None:
+            return await interaction.response.send_message('Application service unavailable.', ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await service.resolve_role_intent(interaction.guild, application_id, role.id, interaction.user.id, retry_if_missing=retry_if_missing, confirm_interrupted=confirm_interrupted)
+        await interaction.followup.send(result, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())

@@ -333,8 +333,10 @@ async def submit(db, guild_id, application_id, user_id):
                 if q['required'] and not str(answers.get(str(q['id']), '')).strip():
                     c.rollback(); return False, 'Answer every required question.'
             stamp = now_epoch()
-            c.execute("UPDATE staff_applications SET status='pending',submitted_at=?,updated_at=? WHERE id=?", (stamp, stamp, app['id']))
-            _event(c, gid, app['id'], uid, 'submitted', stamp); c.commit(); return True, 'Submitted.'
+            c.execute("UPDATE staff_applications SET status='pending',applicant_dm_state='pending',submitted_at=?,updated_at=? WHERE id=?", (stamp, stamp, app['id']))
+            _event(c, gid, app['id'], uid, 'submitted', stamp)
+            c.execute("INSERT INTO staff_app_dm_outbox(guild_id,application_id,user_id,kind,created_at,updated_at) VALUES(?,?,?,'submitted',?,?)", (gid, app['id'], uid, stamp, stamp))
+            c.commit(); return True, 'Submitted.'
         except Exception:
             c.rollback(); raise
 
@@ -348,10 +350,12 @@ async def request_information(db, guild_id, application_id, reviewer_id, note):
         c = db._conn
         try:
             c.execute('BEGIN IMMEDIATE'); stamp = now_epoch()
-            change = c.execute("UPDATE staff_applications SET status='information_requested',information_request=?,reviewer_id=?,updated_at=? WHERE guild_id=? AND id=? AND status='pending'",
+            change = c.execute("UPDATE staff_applications SET status='information_requested',information_request=?,reviewer_id=?,applicant_dm_state='pending',updated_at=? WHERE guild_id=? AND id=? AND status='pending'",
                                (note, str(reviewer_id), stamp, gid, int(application_id))).rowcount
             if change:
                 _event(c, gid, int(application_id), reviewer_id, 'information_requested', stamp)
+                app = c.execute('SELECT user_id FROM staff_applications WHERE guild_id=? AND id=?', (gid, int(application_id))).fetchone()
+                c.execute("INSERT INTO staff_app_dm_outbox(guild_id,application_id,user_id,kind,detail,created_at,updated_at) VALUES(?,?,?,'information_requested',?,?,?)", (gid, int(application_id), app['user_id'], note, stamp, stamp))
             c.commit(); return bool(change)
         except Exception:
             c.rollback(); raise
@@ -378,6 +382,10 @@ async def answer_information(db, guild_id, application_id, user_id, response):
             stamp = now_epoch()
             c.execute("UPDATE staff_applications SET status='pending',answers=?,information_request=NULL,updated_at=? WHERE id=?",
                       (json.dumps(answers, ensure_ascii=False), stamp, app['id']))
+            c.execute("UPDATE staff_app_dm_outbox SET state='resolved',resolution='superseded',updated_at=? WHERE guild_id=? AND application_id=? AND kind='information_requested' AND state='pending'", (stamp, gid, int(application_id)))
+            latest_dm = c.execute('SELECT state FROM staff_app_dm_outbox WHERE guild_id=? AND application_id=? ORDER BY id DESC LIMIT 1', (gid, int(application_id))).fetchone()
+            if latest_dm:
+                c.execute('UPDATE staff_applications SET applicant_dm_state=? WHERE guild_id=? AND id=?', (latest_dm['state'], gid, int(application_id)))
             _event(c, gid, app['id'], uid, 'information_provided', stamp); c.commit(); return True
         except Exception:
             c.rollback(); raise
@@ -404,13 +412,15 @@ async def decide(db, guild_id, application_id, reviewer_id, decision, reason):
                 raise ValueError('Invalid configured role IDs.')
             role_ids = list(dict.fromkeys(raw_role_ids))
             stamp = now_epoch()
-            c.execute('UPDATE staff_applications SET status=?,reviewer_id=?,decision_reason=?,decided_at=?,updated_at=? WHERE id=?',
-                      (decision, str(reviewer_id), reason, stamp, stamp, app['id']))
+            c.execute('UPDATE staff_applications SET status=?,reviewer_id=?,decision_reason=?,decided_at=?,decision_dm_state=?,updated_at=? WHERE id=?',
+                      (decision, str(reviewer_id), reason, stamp, 'pending', stamp, app['id']))
             if decision == 'accepted':
                 for role_id in role_ids:
                     c.execute('INSERT OR IGNORE INTO staff_app_role_intents(guild_id,application_id,user_id,role_id,state,updated_at) VALUES(?,?,?,?,?,?)',
                               (gid, app['id'], app['user_id'], role_id, 'pending', stamp))
-            _event(c, gid, app['id'], reviewer_id, decision, stamp); c.commit(); return True
+            _event(c, gid, app['id'], reviewer_id, decision, stamp)
+            c.execute('INSERT INTO staff_app_dm_outbox(guild_id,application_id,user_id,kind,detail,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', (gid, app['id'], app['user_id'], decision, reason, stamp, stamp))
+            c.commit(); return True
         except Exception:
             c.rollback(); raise
 
