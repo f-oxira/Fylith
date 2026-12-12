@@ -1,9 +1,54 @@
 """Read-only configuration health check; this is not a security audit."""
+import asyncio
 import discord
 from core.checks import can_manage_exact_config, manager_plus_roles
 from core.config_store import load_config
 from cogs.ticket_categories import report_destination_safe
 from cogs.suggestions import review_channel_safe
+
+
+async def additional_feature_inventory(cog,guild,cfg):
+    """Concise, read-only readiness status for the newly integrated staff workflows."""
+    db=cog.db;results=[]
+    from core import applications as apps
+    app_settings=await apps.get_settings(db,guild.id)
+    if not app_settings:
+        results.append('Applications: NOT CONFIGURED')
+    elif not app_settings.get('enabled'):
+        results.append('Applications: CLOSED (safe default; run /applications config and /applications open when ready)')
+    else:
+        service=cog.bot.get_cog('Applications')
+        if service is None:results.append('Applications: BLOCKED (service is not loaded)')
+        else:
+            try:blockers=await service._application_open_blockers(guild)
+            except Exception:
+                blockers=['Operational checks could not be completed; review /applications config.']
+            results.append('Applications: READY' if not blockers else 'Applications: NEEDS ATTENTION — '+'; '.join(blockers[:2]))
+
+    onboarding=await db.fetchone('SELECT enabled,baseline_ready,panel_channel_id,audit_channel_id FROM staff_onboarding_settings WHERE guild_id=?',(str(guild.id),))
+    if not onboarding:
+        results.append('Onboarding: NOT CONFIGURED')
+    else:
+        roles=await db.fetchone('SELECT COUNT(*) AS n FROM staff_onboarding_roles WHERE guild_id=?',(str(guild.id),))
+        if not roles['n']:results.append('Onboarding: NEEDS ATTENTION (no trigger roles; run /onboarding readiness)')
+        elif not onboarding['enabled'] or not onboarding['baseline_ready']:
+            results.append('Onboarding: DISABLED OR NOT BASELINED; run /onboarding readiness before enabling')
+        else:results.append('Onboarding: CONFIGURED; run /onboarding readiness for channel/privacy/delivery blockers')
+
+    appeal=await db.fetchone('SELECT channel_id FROM private_strike_settings WHERE guild_id=?',(str(guild.id),))
+    if not appeal or not appeal['channel_id']:
+        results.append('Private strike appeals: NOT CONFIGURED')
+    else:
+        channel=guild.get_channel(int(appeal['channel_id']))
+        if channel is None:
+            try:channel=await guild.fetch_channel(int(appeal['channel_id']))
+            except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError,ValueError,TypeError):channel=None
+        from cogs.private_strikes import safe_review_channel
+        if channel is None or not await safe_review_channel(guild,channel,cfg):
+            results.append('Private strike appeals: NEEDS ATTENTION (review channel privacy/access not verified)')
+        else:results.append('Private strike appeals: REVIEW CHANNEL VERIFIED')
+    return results
+
 
 async def check_setup(cog, interaction):
     guild=interaction.guild
@@ -56,4 +101,6 @@ async def check_setup(cog, interaction):
     embed=discord.Embed(title='Bot setup check',description='Read-only checks. Manually review all roles, member-specific overwrites and log/transcript access; administrators bypass channel restrictions.',color=0xe67e22 if issues else 0x2ecc71)
     embed.add_field(name='Needs attention',value=('\n'.join('• '+x for x in issues) or 'No issues found in these checks.')[:1024],inline=False)
     embed.add_field(name='Checks passed',value=('\n'.join('• '+x for x in ok) or 'None.')[:1024],inline=False)
+    workflow_lines=await additional_feature_inventory(cog,guild,cfg)
+    embed.add_field(name='Staff workflow readiness',value=('\n'.join('• '+x for x in workflow_lines) or 'No workflow data.')[:1024],inline=False)
     await interaction.followup.send(embed=embed,ephemeral=True)
