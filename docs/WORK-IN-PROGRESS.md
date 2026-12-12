@@ -1,6 +1,6 @@
 # Work-in-progress status
 
-This file is the current source-status record and supersedes older claims in the guide and handover. The branch contains the v28.29 source update, but it is **not a verified deployment**: no live Discord staging tests or migration against the operator's current database have been performed, and the previously reported onboarding delivery issue cannot be diagnosed without server-side evidence.
+This file is the current source-status record and supersedes older claims in the guide and handover. The branch contains the v28.29-rc1 release candidate, but it is **not a verified deployment**: no live Discord staging tests or migration against the operator's current database have been performed, and the previously reported onboarding delivery issue cannot be diagnosed without server-side evidence.
 
 ## Implemented in source (offline tested)
 

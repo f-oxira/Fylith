@@ -18,14 +18,16 @@ This document is a gated runbook, not a claim that the current source has been d
 
    ```sh
    umask 077
-   python scripts/backup_database.py --database "$DATA_DIR/bot.sqlite3" --output-dir "$DATA_DIR/backups"
+   python scripts/backup_database.py
    ```
+
+   By default the tool reads `DATA_DIR` from the process environment or the protected project `.env`. For service-manager-only configuration, pass explicit absolute paths with `--database` and `--output-dir`.
 
    The script refuses a backup directory readable by group/other users, creates a private online SQLite copy, checks integrity and never deletes prior backups. Store another encrypted copy on a separate durable system according to the operator's retention policy.
 4. Rehearse the current migrations against the actual backup (the source is opened read-only; migrations run only against a temporary copy):
 
    ```sh
-   python scripts/release_preflight.py --database "$DATA_DIR/backups/<verified-backup>.sqlite3" --rehearse-migrations --require-token
+   python scripts/release_preflight.py --database "/absolute/path/to/verified-backup.sqlite3" --rehearse-migrations --require-token
    ```
 
    Run this on the deployment host or a secure equivalent with the release dependencies and environment configured. The temporary copy is removed after checks. This is not a substitute for a restore rehearsal: restore the backup into an isolated data directory, start a staging bot against it, verify expected guild data and health, then discard that isolated instance securely.

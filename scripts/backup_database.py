@@ -10,9 +10,9 @@ import tempfile
 import uuid
 
 if __package__:
-    from scripts.release_preflight import copy_database, database_path, integrity_check
+    from scripts.release_preflight import ROOT, copy_database, database_path, integrity_check
 else:
-    from release_preflight import copy_database, database_path, integrity_check
+    from release_preflight import ROOT, copy_database, database_path, integrity_check
 
 
 def create_backup(source: Path, backup_dir: Path) -> Path:
@@ -57,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", help="Private backup directory; defaults to DATA_DIR/backups.")
     args = parser.parse_args(argv)
 
+    from dotenv import load_dotenv
+
+    load_dotenv(ROOT / ".env")
     source = database_path(args.database)
     if args.output_dir:
         output = Path(args.output_dir).expanduser().resolve()

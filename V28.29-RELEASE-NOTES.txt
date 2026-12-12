@@ -1,4 +1,6 @@
-v28.29 — STAFF APPLICATIONS AND ONBOARDING COMPLETION
+v28.29-rc1 — STAFF APPLICATIONS AND ONBOARDING COMPLETION
+
+RELEASE CANDIDATE: install and validate in a private staging guild first. This is not a production-certified deployment. See INSTALL-V28.29-RC1.md.
 
 • Registered the native /applications workflow, closed by default. Includes private manager setup, question management and preview, persisted multi-step applications, verified reviewer/archive destinations, atomic decisions, requested-information flow, and manager statistics/status/recovery commands.
 • /applications open now fails closed unless reviewer roles, active questions, accepted staff role, valid panel permissions and live panel controls, private review channel, and private accepted/denied archives are verified.

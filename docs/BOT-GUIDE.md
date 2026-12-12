@@ -2,7 +2,7 @@
 
 > Status note: See `docs/WORK-IN-PROGRESS.md` for the latest status; it supersedes older implementation claims below.
 
-**Repository status:** v28.29 source update on the v28.28 baseline. This guide describes checked source and known project history, not a live server audit. No deployment, live Discord test, or diagnosis of the previously reported onboarding delivery failure is claimed.
+**Repository status:** v28.29-rc1 release candidate on the v28.28 baseline. This guide describes checked source and known project history, not a live server audit. No deployment, live Discord test, or diagnosis of the previously reported onboarding delivery failure is claimed.
 
 **Privacy:** this guide intentionally contains no tokens, private configuration, database contents, staff records, appeal text, or transcripts. Server owners should keep those out of source control. Discord server administrators can bypass ordinary channel permission restrictions.
 
