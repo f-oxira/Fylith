@@ -265,6 +265,10 @@ class Database:
             onboarding_settings_columns={r[1] for r in self._conn.execute('PRAGMA table_info(staff_onboarding_settings)')}
             for column,definition in (('panel_mode',"TEXT NOT NULL DEFAULT 'private'"),('panel_title',"TEXT NOT NULL DEFAULT 'Welcome to the staff team'"),('panel_description',"TEXT NOT NULL DEFAULT 'Congratulations! Are you ready to begin staff onboarding?\n\nYes creates your private notebook and delivers your resources. No leaves onboarding declined until an administrator restarts it.'")):
                 if column not in onboarding_settings_columns:self._conn.execute(f'ALTER TABLE staff_onboarding_settings ADD COLUMN {column} {definition}')
+            onboarding_role_columns={r[1] for r in self._conn.execute('PRAGMA table_info(staff_onboarding_roles)')}
+            if 'completion_role_ids' not in onboarding_role_columns:
+                self._conn.execute("ALTER TABLE staff_onboarding_roles ADD COLUMN completion_role_ids TEXT NOT NULL DEFAULT '[]'")
+            self._conn.execute("UPDATE staff_onboarding_completion_role_intents SET state='uncertain',error='Interrupted role assignment requires manager reconciliation' WHERE state='applying'")
             onboarding_member_columns={r[1] for r in self._conn.execute('PRAGMA table_info(staff_onboarding_members)')}
             if 'panel_channel_id' not in onboarding_member_columns:
                 self._conn.execute('ALTER TABLE staff_onboarding_members ADD COLUMN panel_channel_id TEXT')

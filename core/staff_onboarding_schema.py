@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS staff_onboarding_roles (
  notebook_category_id TEXT NOT NULL, notebook_template TEXT NOT NULL DEFAULT '{emoji}-{username}-notebook',
  senior_role_id TEXT, welcome TEXT NOT NULL DEFAULT '', guide TEXT NOT NULL DEFAULT '',
  rules TEXT NOT NULL DEFAULT '', training TEXT NOT NULL DEFAULT '', responsibilities TEXT NOT NULL DEFAULT '',
- support TEXT NOT NULL DEFAULT '', PRIMARY KEY(guild_id,role_id)
+ support TEXT NOT NULL DEFAULT '', completion_role_ids TEXT NOT NULL DEFAULT '[]',
+ PRIMARY KEY(guild_id,role_id)
 );
 CREATE TABLE IF NOT EXISTS staff_onboarding_members (
  guild_id TEXT NOT NULL, user_id TEXT NOT NULL, role_id TEXT, status TEXT NOT NULL,
@@ -50,4 +51,13 @@ CREATE TABLE IF NOT EXISTS staff_onboarding_resource_parts (
  channel_id TEXT NOT NULL, message_id TEXT, state TEXT NOT NULL, content_hash TEXT,
  PRIMARY KEY(guild_id,user_id,section,part)
 );
+CREATE TABLE IF NOT EXISTS staff_onboarding_completion_role_intents (
+ guild_id TEXT NOT NULL, user_id TEXT NOT NULL, onboarding_role_id TEXT NOT NULL,
+ completion_role_id TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('pending','applying','applied','failed','uncertain','cancelled','resolved')),
+ updated_at INTEGER NOT NULL, error TEXT,
+ PRIMARY KEY(guild_id,user_id,onboarding_role_id,completion_role_id)
+);
+CREATE INDEX IF NOT EXISTS onboarding_completion_role_queue
+ ON staff_onboarding_completion_role_intents(guild_id,state,updated_at);
 """

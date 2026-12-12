@@ -49,7 +49,7 @@ async def set_progress(db,guild_id,user_id,task_id,completed,actor_id,*,manager_
             c.execute('BEGIN IMMEDIATE')
             task=c.execute('SELECT * FROM onboarding_checklist_tasks WHERE guild_id=? AND id=? AND active=1',(gid,int(task_id))).fetchone()
             member=c.execute('SELECT * FROM staff_onboarding_members WHERE guild_id=? AND user_id=?',(gid,uid)).fetchone()
-            if not task or not member or task['role_id']!=member['role_id'] or member['status'] not in ('accepted','completed'):
+            if not task or not member or task['role_id']!=member['role_id'] or member['status'] != 'accepted':
                 c.rollback();return False
             stamp=now_epoch()
             c.execute('''INSERT INTO onboarding_checklist_progress(task_id,guild_id,user_id,completed,updated_at,actor_id) VALUES(?,?,?,?,?,?)

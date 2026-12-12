@@ -11,6 +11,7 @@ from core.config_store import load_config
 from core.database import now_epoch
 from core.interaction_errors import SafeView
 from core.staff_onboarding import choose_staff_role, notebook_name, private_notebook_overwrites, notebook_is_private, private_thread_parent_safe, overwrite_fingerprint, resource_embed, validate_template
+from core.onboarding_completion import mark_complete as mark_onboarding_complete, pending_intents as pending_completion_roles, set_intent_state as set_completion_role_state
 from cogs.private_strikes import is_manager, safe_review_channel
 from cogs.tickets import sensitive_manager, sensitive_manager_roles
 
@@ -41,8 +42,54 @@ class OnboardingView(SafeView):
 class StaffOnboarding(commands.Cog):
     def __init__(self,bot):
         self.bot,self.db=bot,bot.db
-        self.guild_locks={};self.member_locks={};self.task=None
+        self.guild_locks={};self.member_locks={};self.completion_locks={};self.task=None
         self.event_cursors={}
+
+    async def maybe_complete(self,guild,user_id):
+        """Complete only after private resources and required checklist items are ready."""
+        await mark_onboarding_complete(self.db,guild.id,user_id)
+        row=await self.db.fetchone('SELECT status FROM staff_onboarding_members WHERE guild_id=? AND user_id=?',(str(guild.id),str(user_id)))
+        return bool(row and row['status']=='completed')
+
+    async def process_completion_roles(self,guild,user_id=None):
+        rows=await pending_completion_roles(self.db,guild.id,limit=50)
+        for row in rows:
+            if user_id is not None and str(row['user_id'])!=str(user_id):
+                continue
+            key=(str(guild.id),str(row['user_id']),str(row['completion_role_id']))
+            async with self.member_lock(guild.id,row['user_id']):
+                async with self.completion_locks.setdefault(key,asyncio.Lock()):
+                    current=await self.db.fetchone('SELECT status,role_id FROM staff_onboarding_members WHERE guild_id=? AND user_id=?',(str(guild.id),str(row['user_id'])))
+                    if not current or current['status']!='completed' or str(current['role_id'])!=str(row['onboarding_role_id']):
+                        await set_completion_role_state(self.db,guild.id,row['user_id'],row['onboarding_role_id'],row['completion_role_id'],'cancelled','Onboarding is no longer completed for this role.')
+                        continue
+                    try:
+                        member=await guild.fetch_member(int(row['user_id']))
+                    except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError):
+                        continue
+                    if not any(str(held.id)==str(row['onboarding_role_id']) for held in member.roles):
+                        await set_completion_role_state(self.db,guild.id,row['user_id'],row['onboarding_role_id'],row['completion_role_id'],'cancelled','Member no longer holds the onboarding role.')
+                        continue
+                    role=guild.get_role(int(row['completion_role_id']))
+                    if role is None or role.managed or guild.me is None or not guild.me.guild_permissions.manage_roles or role>=guild.me.top_role:
+                        await set_completion_role_state(self.db,guild.id,row['user_id'],row['onboarding_role_id'],row['completion_role_id'],'failed','Role missing, managed, or above bot hierarchy.')
+                        continue
+                    if role in member.roles:
+                        await set_completion_role_state(self.db,guild.id,row['user_id'],row['onboarding_role_id'],row['completion_role_id'],'applied')
+                        continue
+                    claimed=await self.db.execute_changed("UPDATE staff_onboarding_completion_role_intents SET state='applying',updated_at=?,error=NULL WHERE guild_id=? AND user_id=? AND onboarding_role_id=? AND completion_role_id=? AND state='pending'",(now_epoch(),str(guild.id),str(row['user_id']),str(row['onboarding_role_id']),str(row['completion_role_id'])))
+                    if not claimed:
+                        continue
+                    try:
+                        await member.add_roles(role,reason='Staff onboarding completed')
+                    except discord.Forbidden:
+                        state,error='failed','Discord denied the completion role assignment.'
+                    except Exception:
+                        state,error='uncertain','Role assignment unconfirmed; inspect current roles before resolving.'
+                    else:
+                        state,error='applied',None
+                    await set_completion_role_state(self.db,guild.id,row['user_id'],row['onboarding_role_id'],row['completion_role_id'],state,error)
+                    await self.event(guild.id,'completion_role_'+state,uid=row['user_id'],role_id=row['completion_role_id'],detail=error)
 
     def member_lock(self,gid,uid):return self.member_locks.setdefault((str(gid),str(uid)),asyncio.Lock())
 
@@ -219,6 +266,7 @@ class StaffOnboarding(commands.Cog):
                         guild=self.bot.get_guild(int(row['guild_id']))
                         if guild:
                             if row['enabled']:await self.reconcile_guild(guild)
+                            await self.process_completion_roles(guild)
                             await self.monitor_guild(guild)
                             if not row['enabled']:await self.deliver_events(guild)
             except asyncio.CancelledError:raise
@@ -539,9 +587,7 @@ class StaffOnboarding(commands.Cog):
         row=await self.db.fetchone('SELECT * FROM staff_onboarding_members WHERE guild_id=? AND user_id=?',(gid,uid))
         embed=resource_embed(config);embed.set_footer(text=f'Staff onboarding resources {gid}:{uid}:{config["role_id"]}')
         if row['resources_state']=='sent' and row['resources_message_id']:
-            if row['status']!='completed':
-                await self.update(gid,uid,status='completed',last_error=None)
-                await self.event(gid,'onboarding_completed',uid=uid,role_id=config['role_id'])
+            await self.maybe_complete(guild,uid)
             return
         if row['resources_state'] not in ('none','dirty','parts'):return
         if row['resources_state']!='parts':
@@ -588,11 +634,11 @@ class StaffOnboarding(commands.Cog):
                 if not latest or not current or current['role_id']!=config['role_id'] or any(latest[k]!=config[k] for k in keys):
                     if current:c.execute("UPDATE staff_onboarding_members SET resources_state='dirty',status='accepted',last_error='Resources changed during delivery; update queued',updated_at=? WHERE guild_id=? AND user_id=?",(now_epoch(),gid,uid))
                 else:
-                    c.execute("UPDATE staff_onboarding_members SET resources_state='sent',status='completed',last_error=NULL,updated_at=? WHERE guild_id=? AND user_id=?",(now_epoch(),gid,uid))
+                    c.execute("UPDATE staff_onboarding_members SET resources_state='sent',status=CASE WHEN status='completed' THEN 'completed' ELSE 'accepted' END,last_error=NULL,updated_at=? WHERE guild_id=? AND user_id=?",(now_epoch(),gid,uid))
                     c.execute("INSERT INTO staff_onboarding_events(guild_id,user_id,role_id,kind,created_at,detail) VALUES(?,?,?,'resources_delivered',?,?)",(gid,uid,config['role_id'],now_epoch(),current['resources_message_id']))
-                    c.execute("INSERT INTO staff_onboarding_events(guild_id,user_id,role_id,kind,created_at) VALUES(?,?,?,'onboarding_completed',?)",(gid,uid,config['role_id'],now_epoch()))
                 c.commit()
             except Exception:c.rollback();raise
+        await self.maybe_complete(guild,uid)
 
     async def archive_removed(self,guild,row,settings):
         gid,uid=str(guild.id),row['user_id']
@@ -662,7 +708,7 @@ class StaffOnboarding(commands.Cog):
                 if not parent or not await self.private_thread_verified(guild,thread,parent,uid,row['thread_marker']):
                     await self.update(gid,uid,thread_state='uncertain',last_error='Cannot verify private onboarding thread participants')
                     return 'Cannot verify the private onboarding thread. Ask a manager to review it.'
-            status='accepted' if decision=='yes' else ('completed' if shared and row['notebook_id'] and row['notebook_state']=='ready' and row['resources_state']=='sent' else 'declined')
+            status='accepted' if decision=='yes' else 'declined'
             async with self.db._lock:
                 c=self.db._conn
                 try:
@@ -679,8 +725,12 @@ class StaffOnboarding(commands.Cog):
                 except Exception:c.rollback();raise
             if decision=='no':return 'Onboarding was declined for now. An administrator can restart it later.'
             await self.process_member(guild,uid)
-            fresh=await self.db.fetchone('SELECT status,last_error FROM staff_onboarding_members WHERE guild_id=? AND user_id=?',(gid,uid))
-            return 'Onboarding complete: your private notebook and resources are ready.' if fresh['status']=='completed' else 'Onboarding accepted. Notebook or resource delivery is pending; an administrator can check its status.'
+            fresh=await self.db.fetchone('SELECT status,notebook_state,resources_state FROM staff_onboarding_members WHERE guild_id=? AND user_id=?',(gid,uid))
+            if fresh['status']=='completed':
+                return 'Onboarding complete: your private notebook, resources and required checklist tasks are ready.'
+            if fresh['notebook_state']=='ready' and fresh['resources_state']=='sent':
+                return 'Your private notebook and resources are ready. Complete the remaining required checklist tasks using /onboarding progress.'
+            return 'Onboarding accepted. Notebook or resource delivery is pending; an administrator can check its status.'
 
     async def admin(self,guild,member,action,actor_id):
         gid,uid=str(guild.id),str(member.id)

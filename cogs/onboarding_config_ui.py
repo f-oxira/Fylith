@@ -1,4 +1,5 @@
 """Discord onboarding setup menu using the existing service and tables."""
+import json
 import discord
 from discord import ui
 from core.interaction_errors import SafeView
@@ -8,17 +9,22 @@ from cogs.staff_onboarding_commands import ResourceEditModal,PanelStyleModal
 
 async def render(bot,guild,role_id=None):
     settings=await bot.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(str(guild.id),))
-    roles=await bot.db.fetchall('SELECT role_id FROM staff_onboarding_roles WHERE guild_id=? ORDER BY role_id',(str(guild.id),))
+    roles=await bot.db.fetchall('SELECT role_id,completion_role_ids FROM staff_onboarding_roles WHERE guild_id=? ORDER BY role_id',(str(guild.id),))
     e=discord.Embed(title='Staff Onboarding Configuration',description='Choose a configured role, then choose the independent resource to edit. Each section supports up to five 4,000-character parts. Changes save separately.',color=0x5865f2)
-    e.add_field(name='Trigger roles',value=', '.join('<@&'+r['role_id']+'>' for r in roles)[:1024] or 'None — add roles with /staff-onboarding role.',inline=False)
+    e.add_field(name='Trigger roles',value=', '.join('<@&'+r['role_id']+'>' for r in roles)[:1024] or 'None — add roles with /onboarding role.',inline=False)
     e.add_field(name='Selected role',value='<@&'+str(role_id)+'>' if role_id else 'Choose a configured role below.',inline=True)
-    e.add_field(name='Checklist',value='Use /onboarding task-add and task-remove to configure tasks; members use /onboarding progress and task-check. Checklist status is separate from notebook delivery.',inline=False)
+    selected=next((r for r in roles if str(r['role_id'])==str(role_id)),None)
+    try:rewards=json.loads(selected['completion_role_ids'] or '[]') if selected else []
+    except (TypeError,ValueError):rewards=[]
+    if not isinstance(rewards,list):rewards=[]
+    e.add_field(name='Completion rewards',value=', '.join('<@&'+str(x)+'>' for x in rewards) or ('None configured' if selected else 'Select a role below.'),inline=True)
+    e.add_field(name='Checklist',value='Use /onboarding task-add and task-remove to configure tasks; members use /onboarding progress and task-check. Active required tasks gate completion after private notebook and resources are ready.',inline=False)
     if settings:
         e.add_field(name='Panel mode',value=settings['panel_mode'].title(),inline=True)
         e.add_field(name='Panel title',value=settings['panel_title'],inline=False)
         e.add_field(name='Panel channel',value=f"<#{settings['panel_channel_id']}>" if settings['panel_channel_id'] else 'Not configured',inline=True)
         e.add_field(name='Detection',value='Enabled' if settings['enabled'] else 'Disabled',inline=True)
-    else:e.add_field(name='Setup',value='Configure channels first with /staff-onboarding configure.',inline=False)
+    else:e.add_field(name='Setup',value='Configure channels first with /onboarding configure.',inline=False)
     e.set_footer(text='Shared panels are visible to the channel; notebooks and audit stay private.')
     return e
 
@@ -28,7 +34,7 @@ class RolePicker(ui.RoleSelect):
     async def callback(self,i):
         role=self.values[0]
         row=await self.bot.db.fetchone('SELECT 1 FROM staff_onboarding_roles WHERE guild_id=? AND role_id=?',(str(i.guild.id),str(role.id)))
-        if not row:return await i.response.send_message('Configure this role first with /staff-onboarding role.',ephemeral=True)
+        if not row:return await i.response.send_message('Configure this role first with /onboarding role.',ephemeral=True)
         await i.response.edit_message(embed=await render(self.bot,i.guild,role.id),view=ConfigView(self.bot,role.id),allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -56,7 +62,7 @@ class PanelStyle(ui.Button):
 class SetupHelp(ui.Button):
     def __init__(self):super().__init__(label='Setup help',style=discord.ButtonStyle.secondary,row=2)
     async def callback(self,i):
-        await i.response.send_message('Use `/staff-onboarding configure` to choose channels and shared or private panels; `/staff-onboarding role` adds each trigger role and its private notebook category. Edit the resources here, then enable detection with `/staff-onboarding enable`. `/staff-onboarding status` lists delivery issues.',ephemeral=True)
+        await i.response.send_message('Use `/onboarding configure` to choose channels and shared or private panels; `/onboarding role` adds each trigger role and its private notebook category. Edit the resources here, then enable detection with `/onboarding enable`. `/onboarding status` lists delivery issues.',ephemeral=True)
 
 
 class EmojiPicker(ui.Select):
