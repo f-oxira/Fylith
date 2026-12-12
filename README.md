@@ -1,39 +1,33 @@
 # Discord staff management bot
 
-This is the Core Discord Bot for staff management features including onboarding, strikes, tickets, LOA, giveaways, and more.
+## Quick start
 
-## Commands
+1. Set Manager roles in `/config`.
+2. `/config aio` — creates channels and configures everything:
+   - Tickets, logs, suggestions
+   - Onboarding (channels + welcome panel)
+   - Applications (channels + 12 default questions)
+   - Health, strikes, LOA (review + panel + decision)
+3. Then use main commands:
+   - `/applications panel` or `/applications open` — post the application button
+   - `/onboarding role` — add staff trigger roles
+   - `/loa panel` — post the LOA panel
 
-- `/onboarding` - Staff onboarding configuration and management (duplicate `/staff-onboarding` removed)
-- `/pstrike` - Private strike appeals and manager follow-up (renamed from `/private-strikes`)
-- `/strike` - Regular strikes
-- `/config aio` - Now sets up **everything**: ticket channels, onboarding channels, applications channels, health alerts, private/regular strike channels, LOA review, and writes the IDs into each feature's settings.
-- And many others for tickets, events, moderation, etc.
+## Main commands
 
-## Setup
+- `/applications` — panel, open, answer, submit, status (new real commands)
+- `/onboarding` — role, menu, progress, etc. (channels pre-set by AIO)
+- `/loa` — panel, role, etc.
+- `/pstrike`, `/strikes`, `/ticket`, `/config`, etc.
 
-See `.env.example` for required environment variables. Install dependencies with:
-
-```sh
-pip install -r requirements.txt
-```
-
-Then run the bot (typically `python bot.py`).
-
-Use `/config aio` (or the dashboard button) for full initial channel and feature setup after setting Manager roles.
+Config is simpler because AIO handles the channel and default setup for all features.
 
 ## Notes
 
-- Old version-specific setup and release notes have been removed as they are no longer needed.
-- AIO now covers applications, onboarding, health, strikes, and LOA channels + settings (previously only tickets/logs).
-- Applications remains a storage foundation; channels are now auto-configured.
-- The bot uses Discord.py app commands (slash commands).
+- Applications previously had no Discord commands; now it does.
+- Default 12 application questions are seeded by AIO.
+- Onboarding gets channels and a basic welcome panel.
+- LOA gets review, apply panel, and decision channels.
 - Keep tokens and databases private.
 
-## Tests
-
-```sh
-python -m pytest -p no:cacheprovider -q
-```
-
-Deep-improved version available in Google Drive under Discord folder as core-bot-deep-improved.zip.
+Full source: Google Drive `Discord` folder, `core-bot-full-aio.zip`.
