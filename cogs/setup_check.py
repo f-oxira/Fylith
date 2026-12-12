@@ -10,6 +10,56 @@ from cogs.suggestions import review_channel_safe
 async def additional_feature_inventory(cog,guild,cfg):
     """Concise, read-only readiness status for the newly integrated staff workflows."""
     db=cog.db;results=[]
+
+    def resource(channel_id,expected,permissions=('view_channel','send_messages','read_message_history','embed_links')):
+        if not channel_id:return False
+        try:channel=guild.get_channel(int(channel_id))
+        except (ValueError,TypeError):return False
+        if not isinstance(channel,expected) or channel.guild.id!=guild.id:return False
+        if guild.me:
+            actual=channel.permissions_for(guild.me)
+            if any(not getattr(actual,name,False) for name in permissions):return False
+        else:return False
+        return True
+
+    managers=manager_plus_roles(guild,cfg)
+    staff_roles=[guild.get_role(int(rid)) for rid in cfg['roles'].get('staff_team_role_ids',[]) if str(rid).isdigit()]
+    results.append('Roles/permissions: '+('READY' if managers and staff_roles and all(staff_roles) else 'NEEDS ATTENTION (configure valid Manager+ and Staff Team roles)'))
+
+    ticket_resources=(('general_panel_channel_id',discord.TextChannel),('staff_panel_channel_id',discord.TextChannel),
+                      ('general_ticket_category_id',discord.CategoryChannel),('staff_report_category_id',discord.CategoryChannel),
+                      ('ticket_log_channel_id',discord.TextChannel),('ticket_created_log_channel_id',discord.TextChannel),('transcript_channel_id',discord.TextChannel))
+    ticket_ok=all(resource(cfg['channels'].get(key),kind,('view_channel','send_messages','read_message_history') if key.endswith('category_id') else ('view_channel','send_messages','read_message_history','embed_links')) for key,kind in ticket_resources)
+    results.append('Tickets: '+('CONFIGURED (confirm privacy/recovery with /config check)' if ticket_ok else 'NEEDS ATTENTION (panel/category/log resources or bot permissions)'))
+
+    giveaway_resources=(('giveaway_announcement_channel_id',discord.TextChannel),('giveaway_log_channel_id',discord.TextChannel),('winner_ticket_log_channel_id',discord.TextChannel),('winner_ticket_category_id',discord.CategoryChannel))
+    giveaway_ok=all(resource(cfg['channels'].get(key),kind,('view_channel','send_messages','read_message_history') if kind is discord.CategoryChannel else ('view_channel','send_messages','read_message_history','embed_links')) for key,kind in giveaway_resources)
+    results.append('Giveaways: '+('CONFIGURED (review winner-ticket privacy and pending jobs)' if giveaway_ok else 'NEEDS ATTENTION (announcement/log/winner resources or permissions)'))
+
+    suggestion=cfg['channels'].get('suggestions_channel_id');suggestion_review=cfg['channels'].get('suggestions_review_channel_id')
+    suggestion_ok=resource(suggestion,discord.TextChannel) and resource(suggestion_review,discord.TextChannel)
+    if suggestion_ok:
+        review=guild.get_channel(int(suggestion_review))
+        suggestion_ok=review_channel_safe(guild,review,cfg)
+    results.append('Suggestions: '+('REVIEW CHANNEL VERIFIED' if suggestion_ok else 'NEEDS ATTENTION (channels, permissions or review privacy)'))
+
+    moderation=await db.fetchone('SELECT log_channel_id FROM moderation_settings WHERE guild_id=?',(str(guild.id),))
+    mod_permissions=await db.fetchall('SELECT action,role_id FROM moderation_permissions WHERE guild_id=?',(str(guild.id),))
+    action_map={row['action']:row['role_id'] for row in mod_permissions}
+    actions=('mute','unmute','warn','kick','ban','purge')
+    actions_ok=all(str(action_map.get(action,'')).isdigit() and guild.get_role(int(action_map[action])) for action in actions)
+    mod_log_ok=bool(moderation and resource(moderation['log_channel_id'],discord.TextChannel))
+    results.append('Moderation: '+('CONFIGURED (manually verify sensitive log privacy)' if actions_ok and mod_log_ok else 'NEEDS ATTENTION (per-action roles and log channel)'))
+
+    strike=await db.fetchone('SELECT log_channel_id FROM strike_settings WHERE guild_id=?',(str(guild.id),))
+    results.append('Strikes: '+('CONFIGURED (review strike log access and role permissions)' if strike and resource(strike['log_channel_id'],discord.TextChannel) else 'NEEDS ATTENTION (strike log channel or permissions)'))
+
+    loa_public=await db.fetchone('SELECT channel_id FROM loa_settings WHERE guild_id=?',(str(guild.id),))
+    loa_review=await db.fetchone('SELECT channel_id FROM loa_decision_settings WHERE guild_id=?',(str(guild.id),))
+    loa_ok=bool(loa_public and resource(loa_public['channel_id'],discord.TextChannel) and loa_review and resource(loa_review['channel_id'],discord.TextChannel))
+    results.append('Leave of absence: '+('CHANNELS CONFIGURED (verify decision-channel privacy)' if loa_ok else 'NEEDS ATTENTION (application and decision channels)'))
+    results.append('Events: PER-EVENT SETUP (verify event channel and role when creating each event)')
+
     from core import applications as apps
     app_settings=await apps.get_settings(db,guild.id)
     if not app_settings:
@@ -25,15 +75,12 @@ async def additional_feature_inventory(cog,guild,cfg):
                 blockers=['Operational checks could not be completed; review /applications config.']
             results.append('Applications: READY' if not blockers else 'Applications: NEEDS ATTENTION — '+'; '.join(blockers[:2]))
 
-    onboarding=await db.fetchone('SELECT enabled,baseline_ready,panel_channel_id,audit_channel_id FROM staff_onboarding_settings WHERE guild_id=?',(str(guild.id),))
-    if not onboarding:
-        results.append('Onboarding: NOT CONFIGURED')
-    else:
-        roles=await db.fetchone('SELECT COUNT(*) AS n FROM staff_onboarding_roles WHERE guild_id=?',(str(guild.id),))
-        if not roles['n']:results.append('Onboarding: NEEDS ATTENTION (no trigger roles; run /onboarding readiness)')
-        elif not onboarding['enabled'] or not onboarding['baseline_ready']:
-            results.append('Onboarding: DISABLED OR NOT BASELINED; run /onboarding readiness before enabling')
-        else:results.append('Onboarding: CONFIGURED; run /onboarding readiness for channel/privacy/delivery blockers')
+    from cogs.staff_onboarding_commands import onboarding_readiness_report
+    onboarding_label,onboarding_checks,onboarding_blockers=await onboarding_readiness_report(cog.bot,db,guild)
+    onboarding_line='Onboarding: '+onboarding_label
+    if onboarding_blockers:onboarding_line+=' — '+'; '.join(onboarding_blockers[:2])
+    elif onboarding_checks:onboarding_line+=' — '+onboarding_checks[0]
+    results.append(onboarding_line[:950])
 
     appeal=await db.fetchone('SELECT channel_id FROM private_strike_settings WHERE guild_id=?',(str(guild.id),))
     if not appeal or not appeal['channel_id']:
@@ -102,5 +149,15 @@ async def check_setup(cog, interaction):
     embed.add_field(name='Needs attention',value=('\n'.join('• '+x for x in issues) or 'No issues found in these checks.')[:1024],inline=False)
     embed.add_field(name='Checks passed',value=('\n'.join('• '+x for x in ok) or 'None.')[:1024],inline=False)
     workflow_lines=await additional_feature_inventory(cog,guild,cfg)
-    embed.add_field(name='Staff workflow readiness',value=('\n'.join('• '+x for x in workflow_lines) or 'No workflow data.')[:1024],inline=False)
+    groups=[];current=[]
+    for line in workflow_lines:
+        candidate='\n'.join(current+['• '+line])
+        if current and len(candidate)>1000:
+            groups.append('\n'.join(current));current=[]
+        current.append('• '+line)
+    if current:groups.append('\n'.join(current))
+    for index,group in enumerate(groups or ['No workflow data.']):
+        embed.add_field(name='Staff workflow readiness' if index==0 else 'Staff workflow readiness (continued)',value=group,inline=False)
+    if any(('NEEDS ATTENTION' in line or 'BLOCKED' in line or 'DISABLED OR NOT BASELINED' in line) for line in workflow_lines):
+        embed.color=0xe67e22
     await interaction.followup.send(embed=embed,ephemeral=True)

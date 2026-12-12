@@ -1,10 +1,12 @@
 import tempfile,unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock,patch
+from unittest.mock import AsyncMock,Mock,patch
 from core.database import Database
 from core.config_store import load_config,save_config
 import cogs.tickets  # load command annotations before patching Discord channel classes
+import cogs.setup_check  # load readiness annotations before patching Discord channel classes
+import cogs.staff_onboarding_commands  # load onboarding/private-strike annotations before patching Discord channel classes
 from cogs.aio_update import plan,execute,open_update,resolve_intent
 
 class Role:
@@ -48,6 +50,17 @@ class AIOUpdateTests(unittest.IsolatedAsyncioTestCase):
         cfg,items,by_id=await plan(self.bot,self.guild);self.assertTrue(all(x['state']=='reuse' for x in items))
         await execute(self.bot,self.i,cfg,items,by_id)
         self.assertEqual((self.guild.create_category.await_count,self.guild.create_text_channel.await_count),calls)
+    async def test_aio_preview_includes_partial_staff_workflow_inventory(self):
+        dashboard=SimpleNamespace(db=self.db,bot=SimpleNamespace(get_cog=Mock(return_value=None)))
+        from cogs.setup_check import additional_feature_inventory
+        await additional_feature_inventory(dashboard,self.guild,await load_config(self.db,'1'))
+        self.bot.get_cog=Mock(return_value=dashboard)
+        await open_update(self.bot,self.i)
+        self.assertEqual(self.i.followup.send.await_count,2)
+        inventory=self.i.followup.send.await_args_list[1].args[0]
+        self.assertIn('Additional staff workflow inventory (partial)',inventory)
+        self.assertIn('Applications: NOT CONFIGURED',inventory)
+
     async def test_name_collisions_and_stale_ids_are_skipped(self):
         self.channels.append(Category(7,'Support Tickets'))
         cfg=await load_config(self.db,'1');cfg['channels']['staff_report_category_id']='999';await save_config(self.db,'1',cfg)

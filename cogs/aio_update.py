@@ -206,6 +206,23 @@ async def open_update(bot,interaction):
         # Do not omit warning details from a plan someone is asked to approve.
         return await interaction.followup.send('The preview is too long to display safely. Resolve existing duplicate or unconfirmed channels in smaller steps before running setup.',ephemeral=True)
     await interaction.followup.send(text,view=Confirm(bot,interaction.user.id,fingerprint(cfg,items)),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+    # The create-only channel plan is not the full feature readiness registry.
+    # Show the currently integrated staff workflows alongside it without
+    # conflating readiness with channel creation or blocking safe preview.
+    dashboard=getattr(bot,'get_cog',lambda _name:None)('ConfigDashboard')
+    if dashboard is not None:
+        from cogs.setup_check import additional_feature_inventory
+        try:lines=await additional_feature_inventory(dashboard,interaction.guild,cfg)
+        except Exception:lines=['Could not verify workflow readiness; use /config check and the feature-specific readiness commands.']
+        chunks=[];current='Additional staff workflow inventory (partial):\n'
+        for line in lines:
+            candidate=current+line+'\n'
+            if len(candidate)>1800 and current.strip():chunks.append(current.rstrip());current=''
+            current+=line+'\n'
+        if current.strip():chunks.append(current.rstrip())
+        if chunks:chunks[-1]+='\nFull ticket/giveaway/log checks are available in /config check; this preview creates channels only.'
+        for chunk in chunks:
+            await interaction.followup.send(chunk,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
 
 async def resolve_intent(bot,interaction,key,channel,confirm_missing):

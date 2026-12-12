@@ -1,5 +1,6 @@
 """Manager configuration and controls for private staff onboarding."""
 import asyncio
+import json
 import discord
 from discord import app_commands
 from core.database import now_epoch
@@ -172,6 +173,69 @@ class OnboardingPreviewView(SafeView):
         await interaction.response.edit_message(content=self.pages[self.index],view=self,allowed_mentions=discord.AllowedMentions.none())
 
 
+async def onboarding_readiness_report(bot,db,guild):
+    """Shared operational readiness report for /onboarding and /config."""
+    gid=str(guild.id);checks=[];blockers=[]
+    settings=await db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
+    roles=await db.fetchall('SELECT * FROM staff_onboarding_roles WHERE guild_id=? ORDER BY role_id',(gid,))
+    if not settings:
+        blockers.append('Onboarding channels are not configured.')
+    else:
+        checks.append('Detection '+('enabled' if settings['enabled'] else 'disabled')+' · baseline '+('complete' if settings['baseline_ready'] else 'pending'))
+        if settings['panel_mode'] not in ('private','shared'):blockers.append('Panel mode is invalid; choose private threads or shared channel panels.')
+        if not bot.intents.members:blockers.append('Server Members intent is disabled in bot code; verify it is also enabled in the Developer Portal.')
+        try:parent=guild.get_channel(int(settings['panel_channel_id'])) if settings['panel_channel_id'] else None
+        except (ValueError,TypeError):parent=None
+        if parent is None and settings['panel_channel_id']:
+            try:parent=await guild.fetch_channel(int(settings['panel_channel_id']))
+            except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError,ValueError,TypeError):parent=None
+        if not isinstance(parent,discord.TextChannel) or parent.guild.id!=guild.id:
+            blockers.append('Panel parent is missing or is not a server text channel.')
+        elif not guild.me:blockers.append('Bot member could not be verified.')
+        else:
+            perms=parent.permissions_for(guild.me)
+            needed=('view_channel','send_messages','send_messages_in_threads','create_private_threads','manage_threads') if settings['panel_mode']=='private' else ('view_channel','send_messages','embed_links','read_message_history')
+            missing=[name for name in needed if not getattr(perms,name,False)]
+            if missing:blockers.append('Panel parent missing permissions: '+', '.join(missing)+'.')
+            else:checks.append(f"Panel parent and {settings['panel_mode']} mode permissions verified ({parent.name}).")
+        try:audit=guild.get_channel(int(settings['audit_channel_id'])) if settings['audit_channel_id'] else None
+        except (ValueError,TypeError):audit=None
+        if audit is None and settings['audit_channel_id']:
+            try:audit=await guild.fetch_channel(int(settings['audit_channel_id']))
+            except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError,ValueError,TypeError):audit=None
+        if not audit or not await safe_review_channel(guild,audit,await load_config(db,gid)):
+            blockers.append('Audit destination is missing or not verifiably private to managers.')
+        else:checks.append('Manager-only audit destination verified.')
+    for config in roles:
+        try:role=guild.get_role(int(config['role_id']))
+        except (ValueError,TypeError):role=None
+        try:cat=guild.get_channel(int(config['notebook_category_id']))
+        except (ValueError,TypeError):cat=None
+        if role is None:blockers.append(f"Trigger role {config['role_id']} no longer exists.")
+        if not isinstance(cat,discord.CategoryChannel) or cat.guild.id!=guild.id:blockers.append(f"Notebook category for role {config['role_id']} is missing or invalid.")
+        elif guild.me and not all(getattr(cat.permissions_for(guild.me),p,False) for p in ('view_channel','manage_channels')):blockers.append(f"Bot lacks View Channel or Manage Channels in notebook category {cat.name}.")
+        missing_resources=[key for key in ('welcome','guide','rules','training') if not (config[key] or '').strip()]
+        if missing_resources:blockers.append(f"Role {config['role_id']} missing required resources: {', '.join(missing_resources)}.")
+        try:completion_ids=json.loads(config['completion_role_ids'] or '[]')
+        except (TypeError,ValueError):completion_ids=[];blockers.append(f"Role {config['role_id']} has invalid completion-role configuration.")
+        if not isinstance(completion_ids,list):completion_ids=[];blockers.append(f"Role {config['role_id']} has invalid completion-role configuration.")
+        for rid in completion_ids:
+            completion=guild.get_role(int(rid)) if str(rid).isdigit() else None
+            if completion is None or completion.managed or not guild.me or completion>=guild.me.top_role:
+                blockers.append(f"Completion role {rid} for trigger {config['role_id']} is missing or not assignable by the bot.")
+        if role and isinstance(cat,discord.CategoryChannel) and not missing_resources:checks.append(f"Role {role.name}: category and required resources configured.")
+    if not roles:blockers.append('No onboarding trigger roles are configured.')
+    counts=await db.fetchall("SELECT status,COUNT(*) AS n FROM staff_onboarding_members WHERE guild_id=? GROUP BY status",(gid,))
+    uncertain=await db.fetchone("""SELECT COUNT(*) AS n FROM staff_onboarding_members WHERE guild_id=? AND
+        (thread_state='uncertain' OR panel_state='uncertain' OR notebook_state='uncertain' OR resources_state='uncertain')""",(gid,))
+    pending_roles=await db.fetchone("SELECT COUNT(*) AS n FROM staff_onboarding_completion_role_intents WHERE guild_id=? AND state IN ('pending','failed','uncertain','applying')",(gid,))
+    checks.append('Sessions: '+(', '.join(f"{r['status']} {r['n']}" for r in counts) or 'none')+f" · unresolved delivery: {uncertain['n']} · completion roles needing review: {pending_roles['n']}")
+    if uncertain['n']:blockers.append(f"{uncertain['n']} onboarding delivery operation(s) need manager review.")
+    if pending_roles['n']:blockers.append(f"{pending_roles['n']} completion-role assignment(s) are pending or need attention.")
+    label='NOT CONFIGURED' if not settings or not roles else 'NEEDS ATTENTION' if blockers or not settings['enabled'] or not settings['baseline_ready'] else 'READY'
+    return label,checks,blockers
+
+
 class StaffOnboardingGroup(app_commands.Group):
     def __init__(self,bot,*,name='staff-onboarding'):
         super().__init__(name=name,description='Configure and manage private staff onboarding')
@@ -317,64 +381,7 @@ class StaffOnboardingGroup(app_commands.Group):
     @app_commands.command(name='readiness',description='Check onboarding configuration, permissions and unresolved work')
     async def readiness(self,interaction:discord.Interaction):
         if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can inspect onboarding readiness.',ephemeral=True)
-        guild=interaction.guild;gid=str(guild.id)
-        settings=await self.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
-        roles=await self.db.fetchall('SELECT * FROM staff_onboarding_roles WHERE guild_id=? ORDER BY role_id',(gid,))
-        blockers=[];checks=[]
-        if not settings:
-            blockers.append('Onboarding channels are not configured.')
-        else:
-            checks.append('Detection '+('enabled' if settings['enabled'] else 'disabled')+' · baseline '+('complete' if settings['baseline_ready'] else 'pending'))
-            if settings['panel_mode'] not in ('private','shared'):
-                blockers.append('Panel mode is invalid; choose private threads or shared channel panels.')
-            if not self.bot.intents.members:
-                blockers.append('Server Members intent is disabled in bot code; verify it is also enabled in the Developer Portal.')
-            parent=guild.get_channel(int(settings['panel_channel_id'])) if settings['panel_channel_id'] else None
-            if parent is None and settings['panel_channel_id']:
-                try:parent=await guild.fetch_channel(int(settings['panel_channel_id']))
-                except (discord.HTTPException,ValueError,TypeError):parent=None
-            if not isinstance(parent,discord.TextChannel) or parent.guild.id!=guild.id:
-                blockers.append('Panel parent is missing or is not a server text channel.')
-            elif not guild.me:
-                blockers.append('Bot member could not be verified.')
-            else:
-                perms=parent.permissions_for(guild.me)
-                needed=('view_channel','send_messages','send_messages_in_threads','create_private_threads','manage_threads') if settings['panel_mode']=='private' else ('view_channel','send_messages','embed_links','read_message_history')
-                missing=[name for name in needed if not getattr(perms,name,False)]
-                if missing:blockers.append('Panel parent missing permissions: '+', '.join(missing)+'.')
-                else:checks.append(f"Panel parent and {settings['panel_mode']} mode permissions verified ({parent.name}).")
-            audit=guild.get_channel(int(settings['audit_channel_id'])) if settings['audit_channel_id'] else None
-            if audit is None and settings['audit_channel_id']:
-                try:audit=await guild.fetch_channel(int(settings['audit_channel_id']))
-                except (discord.HTTPException,ValueError,TypeError):audit=None
-            if not audit or not await safe_review_channel(guild,audit,await load_config(self.db,gid)):
-                blockers.append('Audit destination is missing or not verifiably private to managers.')
-            else:checks.append('Manager-only audit destination verified.')
-        for config in roles:
-            role=guild.get_role(int(config['role_id']))
-            cat=guild.get_channel(int(config['notebook_category_id']))
-            if role is None:blockers.append(f"Trigger role {config['role_id']} no longer exists.")
-            if not isinstance(cat,discord.CategoryChannel) or cat.guild.id!=guild.id:blockers.append(f"Notebook category for role {config['role_id']} is missing or invalid.")
-            elif guild.me and not all(getattr(cat.permissions_for(guild.me),p,False) for p in ('view_channel','manage_channels')):blockers.append(f"Bot lacks View Channel or Manage Channels in notebook category {cat.name}.")
-            missing_resources=[key for key in ('welcome','guide','rules','training') if not (config[key] or '').strip()]
-            if missing_resources:blockers.append(f"Role {config['role_id']} missing required resources: {', '.join(missing_resources)}.")
-            try:completion_ids=__import__('json').loads(config['completion_role_ids'] or '[]')
-            except (TypeError,ValueError):completion_ids=[];blockers.append(f"Role {config['role_id']} has invalid completion-role configuration.")
-            if not isinstance(completion_ids,list):completion_ids=[];blockers.append(f"Role {config['role_id']} has invalid completion-role configuration.")
-            for rid in completion_ids:
-                completion=guild.get_role(int(rid)) if str(rid).isdigit() else None
-                if completion is None or completion.managed or not guild.me or completion>=guild.me.top_role:
-                    blockers.append(f"Completion role {rid} for trigger {config['role_id']} is missing or not assignable by the bot.")
-            if role and isinstance(cat,discord.CategoryChannel) and not missing_resources:checks.append(f"Role {role.name}: category and required resources configured.")
-        if not roles:blockers.append('No onboarding trigger roles are configured.')
-        counts=await self.db.fetchall("SELECT status,COUNT(*) AS n FROM staff_onboarding_members WHERE guild_id=? GROUP BY status",(gid,))
-        uncertain=await self.db.fetchone("""SELECT COUNT(*) AS n FROM staff_onboarding_members WHERE guild_id=? AND
-            (thread_state='uncertain' OR panel_state='uncertain' OR notebook_state='uncertain' OR resources_state='uncertain')""",(gid,))
-        pending_roles=await self.db.fetchone("SELECT COUNT(*) AS n FROM staff_onboarding_completion_role_intents WHERE guild_id=? AND state IN ('pending','failed','uncertain','applying')",(gid,))
-        checks.append('Sessions: '+(', '.join(f"{r['status']} {r['n']}" for r in counts) or 'none')+f" · unresolved delivery: {uncertain['n']} · completion roles needing review: {pending_roles['n']}")
-        if uncertain['n']:blockers.append(f"{uncertain['n']} onboarding delivery operation(s) need manager review.")
-        if pending_roles['n']:blockers.append(f"{pending_roles['n']} completion-role assignment(s) are pending or need attention.")
-        label='NOT CONFIGURED' if not settings or not roles else 'NEEDS ATTENTION' if blockers or not settings['enabled'] or not settings['baseline_ready'] else 'READY'
+        label,checks,blockers=await onboarding_readiness_report(self.bot,self.db,interaction.guild)
         content=f"Onboarding readiness: **{label}**\n"+'\n'.join(('PASS · '+x) for x in checks)+('\n'+'\n'.join('BLOCKER · '+x for x in blockers) if blockers else '')
         await interaction.response.send_message(content[:1900],ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
