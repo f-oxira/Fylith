@@ -12,8 +12,9 @@ This file is the current source-status record and supersedes older claims in the
 
 ## Verified locally
 
-- `.venv/bin/python -m pytest -p no:cacheprovider -q` — **852 passed, 11 warnings** (existing deprecation/collection warnings).
-- `python -m compileall -q bot.py cogs/aio_update.py cogs/applications.py cogs/onboarding_config_ui.py cogs/operator_dashboard.py cogs/setup_check.py cogs/staff_onboarding_commands.py core/applications.py core/database.py` — passed.
+- `.venv/bin/python -m pytest -p no:cacheprovider -q` — **854 passed, 11 warnings** (existing deprecation/collection warnings).
+- `scripts/backup_database.py` creates a mode-0600, online SQLite backup and verifies integrity; `scripts/release_preflight.py --rehearse-migrations` upgrades only a temporary copy. Both have offline regression coverage; neither proves restore or production-data safety.
+- `python -m compileall -q bot.py cogs core scripts tests/test_release_preflight.py` — passed.
 - The offline `Bot.setup_hook` registration smoke test passes with Discord command sync mocked. It verifies unique slash roots, both onboarding aliases, Applications registration, and the 25-subcommand limit without contacting Discord.
 - These checks do not verify actual Discord API permissions, component behavior, delivery, production migrations, or deployment.
 

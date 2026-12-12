@@ -2,7 +2,7 @@
 
 This private repository contains the v28.28 baseline plus the v28.29 staff-applications/onboarding source update, bot core, tests, release notes and staff-management handover in `docs/handover/`.
 
-The latest work implements and registers `/applications` (closed by default), hardens onboarding completion and accepted-application handoffs, adds a read-only onboarding journey preview, and extends strike appeal delivery recovery. See [`docs/WORK-IN-PROGRESS.md`](docs/WORK-IN-PROGRESS.md) for the authoritative feature status, test results, and remaining release gates. The implementation is offline-tested; **no live Discord staging test, migration against the operator's current database, or deployment has been performed**. The full cross-feature configuration wizard/readiness registry and diagnosis of the previously reported live delivery issue remain outstanding.
+The latest work implements and registers `/applications` (closed by default), hardens onboarding completion and accepted-application handoffs, adds a read-only onboarding journey preview, and extends strike appeal delivery recovery. See [`docs/WORK-IN-PROGRESS.md`](docs/WORK-IN-PROGRESS.md) for the authoritative feature status and [`docs/PRODUCTION-READINESS.md`](docs/PRODUCTION-READINESS.md) for the gated backup, migration-rehearsal, staging and deployment runbook. `scripts/backup_database.py` creates an integrity-checked private SQLite backup; `scripts/release_preflight.py` checks host/database basics and can rehearse migrations on a temporary copy. The implementation is offline-tested; **no live Discord staging test, migration against the operator's current database, or deployment has been performed**. The full cross-feature configuration wizard/readiness registry and diagnosis of the previously reported live delivery issue remain outstanding.
 
 ## Safety
 
@@ -18,4 +18,4 @@ Install dependencies from `requirements.txt`, then run:
 python -m pytest -p no:cacheprovider -q
 ```
 
-Latest recorded local result: **852 passed, 11 warnings**. Tests and mocked command registration do not establish live Discord permissions, delivery, production data-upgrade safety, or deployment readiness.
+Latest recorded local result: **854 passed, 11 warnings**. Tests and mocked command registration do not establish live Discord permissions, delivery, production data-upgrade safety, or deployment readiness.

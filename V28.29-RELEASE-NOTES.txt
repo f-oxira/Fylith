@@ -8,7 +8,8 @@ v28.29 — STAFF APPLICATIONS AND ONBOARDING COMPLETION
 • Persistent reviewer controls now restore for pending and information-requested applications after restart.
 • Required onboarding checklist tasks gate completion alongside private notebook/resource completion. Configured completion roles use durable intents and explicit reconciliation. Added /onboarding preview plus a guided configuration overview; preview is paginated, private, read-only, and does not create Discord messages or change stored state.
 • Extended read-only `/config check` and `/config aio` preview with status summaries for roles, tickets, giveaways, suggestions, moderation, strikes, LOA, per-event setup, applications, onboarding and private-strike review privacy. Aggregate and dedicated onboarding readiness share the same operational checks. `/config aio` remains create-only; this is still a partial inventory, not a full feature-contract registry.
-• Added regression coverage for application readiness, persistent review controls, durable onboarding handoffs, migration recovery, onboarding preview pagination, workflow inventory and command registration.
+• Added regression coverage for application readiness, persistent review controls, durable onboarding handoffs, migration recovery, onboarding preview pagination, workflow inventory, command registration, and a backup/migration preflight rehearsal on disposable SQLite copies.
+• Added a private SQLite online-backup utility, read-only host/database preflight with disposable migration rehearsal, production release/rollback runbook and no-secret GitHub Actions test workflow.
 • Updated the project guide, historical handover notes, README, and acceptance plan.
 
 VALIDATION

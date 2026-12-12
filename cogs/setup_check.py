@@ -158,6 +158,6 @@ async def check_setup(cog, interaction):
     if current:groups.append('\n'.join(current))
     for index,group in enumerate(groups or ['No workflow data.']):
         embed.add_field(name='Staff workflow readiness' if index==0 else 'Staff workflow readiness (continued)',value=group,inline=False)
-    if any(('NEEDS ATTENTION' in line or 'BLOCKED' in line or 'DISABLED OR NOT BASELINED' in line) for line in workflow_lines):
+    if any(('NEEDS ATTENTION' in line or 'NOT CONFIGURED' in line or 'BLOCKED' in line or 'DISABLED OR NOT BASELINED' in line) for line in workflow_lines):
         embed.color=0xe67e22
     await interaction.followup.send(embed=embed,ephemeral=True)
