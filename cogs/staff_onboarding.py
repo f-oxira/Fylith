@@ -248,8 +248,22 @@ class StaffOnboarding(commands.Cog):
                     elif row['role_id'] is None:
                         notebook_state='dirty' if row['notebook_id'] and row['notebook_state'] in ('ready','archived') else row['notebook_state']
                         resources_state='dirty' if row['notebook_id'] and row['resources_state']=='sent' else row['resources_state']
-                        returned_status=('accepted' if row['notebook_id'] else 'baseline') if settings['panel_mode']=='shared' else 'pending'
-                        c.execute("UPDATE staff_onboarding_members SET role_id=?,status=?,notebook_state=?,resources_state=?,last_error=NULL,updated_at=? WHERE guild_id=? AND user_id=?",(role_id,returned_status,notebook_state,resources_state,stamp,gid,uid))
+                        # A role being granted again is a fresh onboarding trigger,
+                        # not a silent baseline. Retire the previous consent panel
+                        # and queue shared-mode prompts again unless delivery is
+                        # uncertain and requires manager recovery.
+                        reset_panel=row['panel_state'] in ('none','sent')
+                        if settings['panel_mode']=='shared' and reset_panel:
+                            for held_role in sorted(held):
+                                c.execute("""INSERT INTO staff_onboarding_role_triggers(guild_id,user_id,role_id,state,created_at,updated_at)
+                                    VALUES(?,?,?,'queued',?,?) ON CONFLICT(guild_id,user_id,role_id) DO UPDATE SET state='queued',updated_at=excluded.updated_at
+                                    WHERE staff_onboarding_role_triggers.state IN ('baseline','cancelled','declined','accepted')""",(gid,uid,held_role,stamp,stamp))
+                        c.execute("""UPDATE staff_onboarding_members SET role_id=?,status='pending',trigger_role_id=NULL,
+                            panel_message_id=CASE WHEN ? THEN NULL ELSE panel_message_id END,
+                            panel_channel_id=CASE WHEN ? THEN NULL ELSE panel_channel_id END,
+                            panel_state=CASE WHEN ? THEN 'none' ELSE panel_state END,
+                            notebook_state=?,resources_state=?,last_error=NULL,updated_at=? WHERE guild_id=? AND user_id=?""",
+                            (role_id,int(reset_panel),int(reset_panel),int(reset_panel),notebook_state,resources_state,stamp,gid,uid))
                         event('staff_returned',role_id)
                         if settings['announcements_enabled'] and settings['announcement_channel_id']:
                             event('welcome',role_id,delivery='pending',destination=settings['announcement_channel_id'])

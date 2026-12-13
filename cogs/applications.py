@@ -171,7 +171,7 @@ def application_embed(application: dict, *, guild: discord.Guild | None = None):
 
 def panel_embed(guild_name: str, instructions: str):
     base = instructions.strip()
-    delivery_note = 'Click **Apply** to answer one question at a time in your DMs. Reply to each question embed to continue; your answers are reviewed privately by authorised staff.'
+    delivery_note = 'Click **Apply**, then press **Continue to questions** in your DMs. Send each answer as a normal DM message; your answers are reviewed privately by authorised staff.'
     desc = f'{base}\n\n{delivery_note}' if base else delivery_note
     embed = discord.Embed(title='Staff applications', description=_trim(desc, 4000), color=0x5865f2)
     embed.set_footer(text=guild_name)
@@ -195,8 +195,8 @@ def application_question_embed(application: dict, guild_id: int, user_id: int, q
     embed = discord.Embed(
         title=f"Staff application #{application['id']} · Question {question_index + 1}/{total}",
         description=(str(question.get('label') or 'Question') +
-                     '\n\nReply directly to this message with your answer.' +
-                     ('\nThis question is required.' if required else '\nThis question is optional; reply `SKIP` to leave it blank.') +
+                     '\n\nSend your answer as a normal DM message; you do not need to reply to this embed.' +
+                     ('\nThis question is required.' if required else '\nThis question is optional; send `SKIP` to leave it blank.') +
                      f'\nMaximum answer: {limit} characters.'),
         color=0x5865f2,
     )
@@ -213,7 +213,7 @@ class ApplicationDMContinueView(SafeView):
         self.application_id = int(application_id)
         self.user_id = int(user_id)
         button = discord.ui.Button(
-            label='Resume saved application', style=discord.ButtonStyle.primary,
+            label='Continue to questions', style=discord.ButtonStyle.primary,
             custom_id=f'staff-app:dmcontinue:{self.guild_id}:{self.application_id}:{self.user_id}',
         )
         button.callback = self._open
@@ -232,7 +232,7 @@ class ApplicationDMContinueView(SafeView):
         if not guild or not member or not app or service is None:
             return await interaction.response.send_message('This application draft is unavailable. Use the Apply panel in the server to resume it.')
         sent, result = await service.start_dm_conversation(guild, member, app)
-        await interaction.response.send_message(result if not sent else 'I sent the next question. Reply directly to its embed with your answer.')
+        await interaction.response.send_message(result if not sent else 'Questions have started. Send your answer as a normal DM; no reply is needed.')
 
 
 class ApplicationDMInfoView(SafeView):
@@ -820,15 +820,57 @@ class Applications(commands.Cog):
             await self.db.execute_changed("UPDATE staff_app_dm_sessions SET state='paused',prompt_message_id=NULL,updated_at=? WHERE guild_id=? AND application_id=? AND user_id=? AND question_index=?", (now_epoch(), gid, aid, uid, int(question_index)))
             return False
         except Exception:
-            # Keep this question active with no recorded message ID. If Discord
-            # accepted the send but its response was lost, a reply to the unique
-            # embed marker can still be verified and consumed.
+            # Keep this question active with no recorded message ID. The applicant
+            # can still answer with a normal DM if Discord accepted the send but
+            # its response was lost; otherwise Apply can safely resume the draft.
             log.exception('Application question DM delivery unconfirmed for guild %s application %s', gid, aid)
             return False
         await self.db.execute_changed("UPDATE staff_app_dm_sessions SET prompt_message_id=?,state='active',updated_at=? WHERE guild_id=? AND application_id=? AND user_id=? AND question_index=? AND state='active'", (str(prompt.id), now_epoch(), gid, aid, uid, int(question_index)))
         return True
 
+    async def _send_draft_intro_dm(self, guild, member, app, *, resumed=False):
+        settings = await apps.get_settings(self.db, guild.id)
+        if not settings or not settings.get('enabled'):
+            return False, 'Applications are currently closed. Your saved draft has been kept.'
+        app = await apps.get_draft(self.db, guild.id, app['id'], member.id)
+        if not app:
+            return False, 'This application draft is no longer available.'
+        aid=int(app['id']);gid=str(guild.id);uid=str(member.id)
+        question_index=_next_question_index(app)
+        total=len(app.get('questions') or [])
+        lock=self._dm_locks.setdefault((gid,aid),asyncio.Lock())
+        async with lock:
+            session=await self.db.fetchone('SELECT * FROM staff_app_dm_sessions WHERE guild_id=? AND application_id=? AND user_id=?',(gid,aid,uid))
+            if session and session['state']=='active' and session['prompt_message_id'] and int(session['question_index'])==question_index:
+                return True,f"Your current question ({question_index+1}/{total}) is already in your DMs. Send your answer as a normal DM message."
+            stamp=now_epoch()
+            await self.db.execute("""INSERT INTO staff_app_dm_sessions(guild_id,application_id,user_id,question_index,prompt_message_id,last_answer_message_id,state,created_at,updated_at)
+                VALUES(?,?,?, ?,NULL,NULL,'paused',?,?) ON CONFLICT(guild_id,application_id) DO UPDATE SET
+                user_id=excluded.user_id,question_index=excluded.question_index,prompt_message_id=NULL,
+                state=CASE WHEN staff_app_dm_sessions.state IN ('active','processing') THEN staff_app_dm_sessions.state ELSE 'paused' END,
+                updated_at=excluded.updated_at""",(gid,aid,uid,question_index,stamp,stamp))
+            title=f"Application #{aid} ready" if not resumed else f"Resume application #{aid}"
+            description=("Press **Continue to questions** to begin. I will ask one question at a time. "
+                         "When a question appears, send your answer as a normal DM message; you do not need to reply to the embed.")
+            if question_index>=total:
+                description=("Your saved answers are ready to submit. Press **Continue to questions** to finish your application.")
+            embed=discord.Embed(title=title,description=description,color=0x5865f2)
+            embed.set_footer(text=f'staff-app-intro:{gid}:{aid}:{uid}')
+            try:
+                await member.send(embed=embed,view=ApplicationDMContinueView(self.bot,guild.id,aid,member.id),allowed_mentions=discord.AllowedMentions.none())
+            except discord.Forbidden:
+                return False,'I could not DM you. Enable server DMs and click Apply again; your saved draft is retained.'
+            except Exception:
+                log.exception('Could not send application start DM for guild %s application %s',gid,aid)
+                return False,'I could not confirm the DM. Your draft is saved; click Apply again to retry.'
+            return True,(f"I sent the **Continue to questions** button to your DMs. The first question will appear only after you press it." if not resumed else "I sent a resume button to your DMs; press it when you are ready to continue.")
+
     async def start_dm_conversation(self, guild, member, app):
+        key=(str(guild.id),int(app['id']))
+        async with self._dm_locks.setdefault(key,asyncio.Lock()):
+            return await self._start_dm_conversation_locked(guild,member,app)
+
+    async def _start_dm_conversation_locked(self, guild, member, app):
         settings = await apps.get_settings(self.db, guild.id)
         if not settings or not settings.get('enabled'):
             return False, 'Staff applications are currently closed. Your saved draft has been kept.'
@@ -845,32 +887,17 @@ class Applications(commands.Cog):
             return complete, result
         old = await self.db.fetchone('SELECT * FROM staff_app_dm_sessions WHERE guild_id=? AND application_id=?',(str(guild.id),int(app['id'])))
         if old and old['state']=='active' and int(old['question_index'])==question_index and old['prompt_message_id']:
-            return True, f"Your current question ({question_index + 1}/{total}) is already in your DMs. Reply directly to that question embed."
+            return True, f"Your current question ({question_index + 1}/{total}) is already in your DMs. Send your answer as a normal DM message."
         await self._activate_dm_session(guild.id, app['id'], member.id, question_index)
         sent = await self._send_dm_question(guild, member, app, question_index)
         if not sent:
             return False, 'I could not confirm the DM question. Enable server DMs and click Apply again; your saved answers are retained.'
-        return True, f"Question {question_index + 1}/{total} is in your DMs. Reply directly to each question embed; I will send the next question after saving your answer."
-
-    async def _reply_matches_dm_question(self, message, session):
-        reference = getattr(message, 'reference', None)
-        referenced_id = getattr(reference, 'message_id', None) if reference else None
-        if not referenced_id:
-            return False
-        if session['prompt_message_id'] and str(referenced_id)==str(session['prompt_message_id']):
-            return True
-        marker = f"staff-app-question:{session['guild_id']}:{session['application_id']}:{session['user_id']}:{session['question_index']}"
-        prompt = getattr(reference, 'resolved', None)
-        if prompt is None:
-            try:prompt=await message.channel.fetch_message(int(referenced_id))
-            except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError,ValueError,TypeError):return False
-        return (getattr(getattr(prompt,'author',None),'id',None)==getattr(self.bot.user,'id',None)
-                and any(getattr(getattr(embed,'footer',None),'text',None)==marker for embed in (getattr(prompt,'embeds',None) or [])))
+        return True, f"Question {question_index + 1}/{total} is in your DMs. Send your answer as a normal DM message; I will send the next question after saving it."
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
         if (message.guild is not None or isinstance(getattr(message,'channel',None),discord.GroupChannel)
-                or getattr(getattr(message,'author',None),'bot',False) or not getattr(message,'reference',None)):
+                or getattr(getattr(message,'author',None),'bot',False)):
             return
         if not isinstance(getattr(message,'channel',None),discord.DMChannel):
             return
@@ -881,8 +908,6 @@ class Applications(commands.Cog):
         async with lock:
             session = await self.db.fetchone("SELECT * FROM staff_app_dm_sessions WHERE guild_id=? AND application_id=? AND user_id=? AND state='active'", (session['guild_id'],session['application_id'],str(message.author.id)))
             if not session or str(message.id)==str(session['last_answer_message_id'] or ''):
-                return
-            if not await self._reply_matches_dm_question(message,session):
                 return
             guild = self.bot.get_guild(int(session['guild_id']))
             if guild is None:
@@ -912,7 +937,7 @@ class Applications(commands.Cog):
             skipped = answer.casefold()=='skip'
             required = bool(question.get('required',True))
             if skipped and required:
-                return await message.channel.send('This question is required. Reply directly to the question embed with your answer.')
+                return await message.channel.send('This question is required. Send a non-empty DM message as your answer.')
             if skipped:
                 answer=''
             if not answer and required:
@@ -920,7 +945,7 @@ class Applications(commands.Cog):
             limit=min(int(question.get('max_length',1000) or 1000),MAX_DM_ANSWER)
             units=len(answer.encode('utf-16-le'))//2
             if units>limit:
-                return await message.channel.send(f'That answer is too long ({units}/{limit} characters). Please reply to the same question with a shorter answer.')
+                return await message.channel.send(f'That answer is too long ({units}/{limit} characters). Send a shorter DM message to answer this question.')
             await self.db.execute_changed("UPDATE staff_app_dm_sessions SET state='processing',last_answer_message_id=?,updated_at=? WHERE guild_id=? AND application_id=? AND state='active'", (str(message.id),now_epoch(),session['guild_id'],session['application_id']))
             try:
                 saved=await apps.save_answers(self.db,guild.id,app['id'],message.author.id,{str(question['id']):answer})
@@ -962,26 +987,29 @@ class Applications(commands.Cog):
             if status == 'information_requested':
                 view = ApplicationDMInfoView(self.bot, guild.id, int(existing['id']), member.id)
                 req = _trim(existing.get('information_request') or 'A reviewer requested more information.', 1500)
+                await interaction.response.defer(ephemeral=True,thinking=True)
                 try:
                     await member.send(
                         embed=discord.Embed(title=f"Application #{existing['id']} — response needed", description=req, color=0x3498db),
                         view=view, allowed_mentions=discord.AllowedMentions.none(),
                     )
                 except Exception:
-                    return await interaction.response.send_message('I could not DM you. Enable server DMs, then click Apply again to respond to the request.', ephemeral=True)
-                return await interaction.response.send_message(f"I sent the information request for application #{existing['id']} to your DMs.", ephemeral=True)
+                    return await interaction.followup.send('I could not DM you. Enable server DMs, then click Apply again to respond to the request.', ephemeral=True)
+                return await interaction.followup.send(f"I sent the information request for application #{existing['id']} to your DMs.", ephemeral=True)
             if status == 'draft':
-                sent, result = await self.start_dm_conversation(guild, member, existing)
-                return await interaction.response.send_message(result, ephemeral=True)
+                await interaction.response.defer(ephemeral=True,thinking=True)
+                sent, result = await self._send_draft_intro_dm(guild, member, existing, resumed=True)
+                return await interaction.followup.send(result, ephemeral=True)
 
+        await interaction.response.defer(ephemeral=True,thinking=True)
         aid, reason = await apps.create_draft(self.db, guild.id, member.id)
         if not aid:
-            return await interaction.response.send_message(reason, ephemeral=True)
+            return await interaction.followup.send(reason, ephemeral=True)
         app = await apps.get_draft(self.db, guild.id, aid, member.id)
         if not app:
-            return await interaction.response.send_message('Could not start an application draft. Please try again.', ephemeral=True)
-        sent, result = await self.start_dm_conversation(guild, member, app)
-        return await interaction.response.send_message(result, ephemeral=True)
+            return await interaction.followup.send('Could not start an application draft. Please try again.', ephemeral=True)
+        sent, result = await self._send_draft_intro_dm(guild, member, app)
+        return await interaction.followup.send(result, ephemeral=True)
 
     async def submit_draft(self, interaction: discord.Interaction, draft: dict):
         guild = interaction.guild
@@ -1471,7 +1499,7 @@ class ApplicationsQuestionsGroup(app_commands.Group):
         rows = await apps.list_questions(self.bot.db, interaction.guild.id, active_only=True)
         if not rows:
             return await interaction.response.send_message('No active application questions are configured.', ephemeral=True)
-        embed = discord.Embed(title='Application question preview', description=f'{len(rows)} question(s), asked one at a time in DMs. Applicants reply directly to each question embed.', color=0x5865f2)
+        embed = discord.Embed(title='Application question preview', description=f'{len(rows)} question(s), asked one at a time after applicants press Continue to questions in DMs. They send normal DM messages as answers.', color=0x5865f2)
         for q in rows:
             req = 'required' if q['required'] else 'optional'
             embed.add_field(name=f"#{q['position']} · {req} · max {q['max_length']}", value=_trim(q['label'], 1024), inline=False)

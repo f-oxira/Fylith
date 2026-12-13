@@ -118,7 +118,7 @@ async def test_apply_sends_one_question_embed_at_a_time_and_waits_for_each_answe
     class Member:
         id = 4
         bot = False
-        send = AsyncMock(side_effect=[SimpleNamespace(id=900 + n) for n in range(7)])
+        send = AsyncMock(side_effect=[SimpleNamespace(id=800)] + [SimpleNamespace(id=900 + n) for n in range(7)])
 
     class DMChannel:
         send = AsyncMock()
@@ -137,7 +137,8 @@ async def test_apply_sends_one_question_embed_at_a_time_and_waits_for_each_answe
     service._deliver_application_dms = AsyncMock()
     interaction = SimpleNamespace(
         guild=guild, user=member,
-        response=SimpleNamespace(send_message=AsyncMock()),
+        response=SimpleNamespace(defer=AsyncMock(),send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
     )
 
     with (
@@ -145,20 +146,32 @@ async def test_apply_sends_one_question_embed_at_a_time_and_waits_for_each_answe
         patch('cogs.applications.discord.DMChannel', DMChannel),
     ):
         await service.start_or_resume(interaction)
+        intro = member.send.await_args.kwargs
+        assert intro['embed'].title == 'Application #1 ready'
+        assert intro['view'].children[0].label == 'Continue to questions'
+        session = await db.fetchone("SELECT * FROM staff_app_dm_sessions WHERE user_id='4'")
+        assert (session['state'],session['question_index'],session['prompt_message_id'])==('paused',0,None)
+        assert member.send.await_count == 1
+
+        continue_interaction=SimpleNamespace(
+            guild=None,user=member,
+            response=SimpleNamespace(send_message=AsyncMock()),
+        )
+        await intro['view']._open(continue_interaction)
         first_prompt = member.send.await_args.kwargs['embed']
         assert first_prompt.title.endswith('Question 1/7')
         assert 'Full application question 1?' in first_prompt.description
-        assert member.send.await_count == 1
+        assert 'normal DM message' in first_prompt.description
+        assert member.send.await_count == 2
 
         for idx in range(7):
-            session = await db.fetchone("SELECT * FROM staff_app_dm_sessions WHERE user_id='4'")
             answer = SimpleNamespace(
                 guild=None, id=500 + idx, content=f'Answer {idx + 1}', author=member,
-                channel=DMChannel(), reference=SimpleNamespace(message_id=int(session['prompt_message_id']), resolved=None),
+                channel=DMChannel(),
             )
             await service.on_message(answer)
             if idx < 6:
-                assert member.send.await_count == idx + 2
+                assert member.send.await_count == idx + 3
                 next_prompt = member.send.await_args.kwargs['embed']
                 assert next_prompt.title.endswith(f'Question {idx + 2}/7')
                 assert f'Full application question {idx + 2}?' in next_prompt.description

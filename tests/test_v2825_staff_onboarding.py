@@ -53,7 +53,7 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
         self.service=StaffOnboarding(self.bot);self.bot.get_cog=lambda _:self.service
         self.patches=[patch('cogs.staff_onboarding.discord.TextChannel',Channel),patch('cogs.staff_onboarding.discord.CategoryChannel',Category),patch('cogs.staff_onboarding.discord.Thread',Thread),patch('cogs.staff_onboarding.discord.Role',Role),patch('cogs.staff_onboarding.load_config',AsyncMock(return_value={})),patch('cogs.staff_onboarding.sensitive_manager_roles',return_value=[self.manager])]
         for p in self.patches:p.start()
-        await self.db.execute("INSERT INTO staff_onboarding_settings(guild_id,enabled,baseline_ready,panel_channel_id,announcement_channel_id,audit_channel_id,announcements_enabled,archive_on_remove) VALUES('1',1,1,'60','61','62',1,1)")
+        await self.db.execute("INSERT INTO staff_onboarding_settings(guild_id,enabled,baseline_ready,panel_channel_id,announcement_channel_id,audit_channel_id,announcements_enabled,archive_on_remove,panel_mode) VALUES('1',1,1,'60','61','62',1,1,'private')")
         await self.db.execute("INSERT INTO staff_onboarding_roles(guild_id,role_id,emoji,notebook_category_id,senior_role_id,welcome,guide,rules,training) VALUES('1','30','🛡️','70','31','Welcome','Guide','Rules','Training')")
 
     async def asyncTearDown(self):
@@ -62,6 +62,18 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
 
     async def record(self):return await self.db.fetchone("SELECT * FROM staff_onboarding_members WHERE guild_id='1' AND user_id='10'")
     async def pending(self):await self.service.observe(self.guild,self.user)
+
+    async def test_default_panel_mode_is_shared_and_legacy_private_is_upgraded_once(self):
+        await self.db.execute("INSERT INTO staff_onboarding_settings(guild_id,enabled,baseline_ready,panel_channel_id,audit_channel_id,panel_mode) VALUES('2',1,1,'60','62','private')")
+        await self.db.execute("DELETE FROM schema_migrations WHERE name='onboarding_shared_panel_default_v1'")
+        await self.db.init()
+        migrated=await self.db.fetchone("SELECT panel_mode,baseline_ready FROM staff_onboarding_settings WHERE guild_id='2'")
+        self.assertEqual((migrated['panel_mode'],migrated['baseline_ready']),('shared',0))
+        await self.db.execute("UPDATE staff_onboarding_settings SET panel_mode='private' WHERE guild_id='2'")
+        await self.db.init()
+        self.assertEqual((await self.db.fetchone("SELECT panel_mode FROM staff_onboarding_settings WHERE guild_id='2'"))['panel_mode'],'private')
+        await self.db.execute("INSERT INTO staff_onboarding_settings(guild_id,panel_channel_id,audit_channel_id) VALUES('3','60','62')")
+        self.assertEqual((await self.db.fetchone("SELECT panel_mode FROM staff_onboarding_settings WHERE guild_id='3'"))['panel_mode'],'shared')
 
     async def test_silent_baseline_then_new_staff_detected_once(self):
         await self.db.execute("UPDATE staff_onboarding_settings SET baseline_ready=0")
@@ -307,6 +319,24 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
         interaction.response.defer.assert_awaited_once()
         interaction.followup.send.assert_awaited_once()
 
+    async def test_manager_can_decline_onboarding_panel(self):
+        await self.db.execute("UPDATE staff_onboarding_settings SET panel_mode='shared'")
+        self.parent.send=AsyncMock(return_value=SimpleNamespace(id=81))
+        await self.pending()
+        async with self.service.member_lock(1,10):await self.service.process_member(self.guild,10)
+        manager=Entity(40,name='manager');manager.guild=self.guild
+        interaction=SimpleNamespace(
+            guild=self.guild,user=manager,channel_id=60,message=SimpleNamespace(id=81),
+            response=SimpleNamespace(send_message=AsyncMock(),defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        with patch('cogs.staff_onboarding.is_manager',AsyncMock(return_value=True)):
+            await OnboardingView(self.bot,1,10).decide(interaction,'no')
+        self.assertEqual((await self.record())['status'],'declined')
+        event=await self.db.fetchone("SELECT actor_id FROM staff_onboarding_events WHERE kind='declined' ORDER BY id DESC LIMIT 1")
+        self.assertEqual(event['actor_id'],'40')
+        interaction.followup.send.assert_awaited_once()
+
     async def test_shared_panel_uncertain_send_does_not_duplicate(self):
         await self.db.execute("UPDATE staff_onboarding_settings SET panel_mode='shared'")
         self.parent.send=AsyncMock(side_effect=RuntimeError('response lost'));await self.pending()
@@ -435,15 +465,17 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('verified',result);self.assertEqual((await self.record())['panel_state'],'sent')
         self.assertIn('declined',await self.service.decide(self.guild,self.user,60,81,'no'))
 
-    async def test_shared_baselined_role_remove_and_readd_does_not_prompt_again(self):
+    async def test_regranting_baselined_staff_role_sends_a_fresh_shared_panel(self):
         await self.db.execute("UPDATE staff_onboarding_settings SET panel_mode='shared',baseline_ready=0")
         await self.service.baseline(self.guild)
         self.user.roles=[];await self.service.observe(self.guild,self.user)
         self.user.roles=[self.staffrole];await self.service.observe(self.guild,self.user)
-        self.parent.send=AsyncMock()
+        self.parent.send=AsyncMock(return_value=SimpleNamespace(id=82))
         async with self.service.member_lock(1,10):await self.service.process_member(self.guild,10)
-        self.parent.send.assert_not_awaited()
-        self.assertEqual((await self.db.fetchone("SELECT state FROM staff_onboarding_role_triggers WHERE user_id='10' AND role_id='30'"))['state'],'baseline')
+        self.parent.send.assert_awaited_once()
+        row=await self.record()
+        self.assertEqual((row['status'],row['panel_state'],row['panel_message_id']),('pending','sent','82'))
+        self.assertEqual((await self.db.fetchone("SELECT state FROM staff_onboarding_role_triggers WHERE user_id='10' AND role_id='30'"))['state'],'active')
 
     async def test_interrupted_resource_parts_fail_closed_on_restart(self):
         await self.pending();await self.service.update(1,10,status='accepted',resources_state='parts',resources_message_id='91')
@@ -481,6 +513,35 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row['status'],'pending')
         self.assertEqual((row['panel_state'],row['thread_state']),('sent','ready'))
         self.assertEqual(self.channels[80].send.await_count,1)
+
+    async def test_regranting_removed_staff_role_sends_a_fresh_private_panel(self):
+        before=SimpleNamespace(id=10,roles=[],guild=self.guild)
+        self.user.guild=self.guild
+        async def create_thread(**kw):
+            thread=Thread(80,self.guild,60,kw['name'],99)
+            self.channels[80]=thread
+            return thread
+        self.parent.create_thread=AsyncMock(side_effect=create_thread)
+
+        await self.service.on_member_update(before,self.user)
+        first=await self.record()
+        self.assertEqual((first['status'],first['panel_state']),('pending','sent'))
+        thread=self.channels[80]
+        thread.send=AsyncMock(return_value=SimpleNamespace(id=82))
+
+        removed_before=SimpleNamespace(id=10,roles=[self.staffrole],guild=self.guild)
+        self.user.roles=[]
+        await self.service.on_member_update(removed_before,self.user)
+        self.assertEqual((await self.record())['status'],'removed')
+
+        added_before=SimpleNamespace(id=10,roles=[],guild=self.guild)
+        self.user.roles=[self.staffrole]
+        await self.service.on_member_update(added_before,self.user)
+
+        row=await self.record()
+        self.assertEqual((row['status'],row['panel_state'],row['panel_message_id']),('pending','sent','82'))
+        thread.send.assert_awaited_once()
+        self.parent.create_thread.assert_awaited_once()
 
     async def test_first_staff_role_grant_during_baseline_is_not_silently_absorbed(self):
         await self.db.execute("UPDATE staff_onboarding_settings SET baseline_ready=0")

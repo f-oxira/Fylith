@@ -248,7 +248,7 @@ async def onboarding_readiness_report(bot,db,guild):
 
 class StaffOnboardingGroup(app_commands.Group):
     def __init__(self,bot,*,name='staff-onboarding'):
-        super().__init__(name=name,description='Configure and manage private staff onboarding')
+        super().__init__(name=name,description='Configure and manage staff onboarding')
         self.bot,self.db=bot,bot.db
 
     @app_commands.command(name='menu',description='Open the staff onboarding configuration menu')
@@ -270,7 +270,7 @@ class StaffOnboardingGroup(app_commands.Group):
         await interaction.response.send_message(pages[0],view=view,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name='configure',description='Set onboarding, private audit and welcome channels')
-    @app_commands.describe(panel_channel='Shared panel channel or private-thread parent',audit_channel='Manager-only audit channel',announcement_channel='Optional new-staff welcome channel',announce='Announce new staff when enabled',archive_on_remove='Remove notebook access when staff roles are removed',shared_panel='Post personal panels in the shared channel instead of private threads')
+    @app_commands.describe(panel_channel='Onboarding panel channel (default) or private-thread parent',audit_channel='Manager-only audit channel',announcement_channel='Optional new-staff welcome channel',announce='Announce new staff when enabled',archive_on_remove='Remove notebook access when staff roles are removed',shared_panel='Use channel panels (default); set false to use private threads')
     async def configure(self,interaction:discord.Interaction,panel_channel:discord.TextChannel,audit_channel:discord.TextChannel,announcement_channel:discord.TextChannel=None,announce:bool=False,archive_on_remove:bool=True,shared_panel:bool=None):
         if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can configure onboarding.',ephemeral=True)
         guild=interaction.guild;gid=str(guild.id)
@@ -281,7 +281,7 @@ class StaffOnboardingGroup(app_commands.Group):
         cfg=await load_config(self.db,gid)
         if not await safe_review_channel(guild,audit_channel,cfg):return await interaction.followup.send('Cannot verify the audit channel is manager-only. Administrators bypass channel restrictions.',ephemeral=True)
         old_settings=await self.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
-        mode=('shared' if shared_panel else 'private') if shared_panel is not None else (old_settings['panel_mode'] if old_settings else 'private')
+        mode=('shared' if shared_panel else 'private') if shared_panel is not None else (old_settings['panel_mode'] if old_settings else 'shared')
         mine=panel_channel.permissions_for(guild.me) if guild.me else None
         required=('view_channel','send_messages','embed_links','read_message_history') if mode=='shared' else ('view_channel','send_messages','send_messages_in_threads','create_private_threads','manage_threads')
         if not mine or not all(getattr(mine,p,False) for p in required):

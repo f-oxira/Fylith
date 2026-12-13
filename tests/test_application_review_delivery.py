@@ -16,7 +16,8 @@ def test_application_question_embed_prompts_one_question_and_limits_answer():
     embed = application_question_embed(app, 1, 10, 0)
     assert embed.title.endswith('Question 1/1')
     assert 'Why apply?' in embed.description
-    assert 'Reply directly' in embed.description
+    assert 'normal DM message' in embed.description
+    assert 'do not need to reply' in embed.description
     assert '2000 characters' in embed.description
     assert embed.footer.text == 'staff-app-question:1:17:10:0'
 

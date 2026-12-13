@@ -266,7 +266,7 @@ class Database:
             from core.staff_onboarding_schema import SCHEMA as STAFF_ONBOARDING_SCHEMA
             self._conn.executescript(STAFF_ONBOARDING_SCHEMA)
             onboarding_settings_columns={r[1] for r in self._conn.execute('PRAGMA table_info(staff_onboarding_settings)')}
-            for column,definition in (('panel_mode',"TEXT NOT NULL DEFAULT 'private'"),('panel_title',"TEXT NOT NULL DEFAULT 'Welcome to the staff team'"),('panel_description',"TEXT NOT NULL DEFAULT 'Congratulations! Are you ready to begin staff onboarding?\n\nYes creates your private notebook and delivers your resources. No leaves onboarding declined until an administrator restarts it.'")):
+            for column,definition in (('panel_mode',"TEXT NOT NULL DEFAULT 'shared'"),('panel_title',"TEXT NOT NULL DEFAULT 'Welcome to the staff team'"),('panel_description',"TEXT NOT NULL DEFAULT 'Congratulations! Are you ready to begin staff onboarding?\n\nYes creates your private notebook and delivers your resources. No leaves onboarding declined until an administrator restarts it.'")):
                 if column not in onboarding_settings_columns:self._conn.execute(f'ALTER TABLE staff_onboarding_settings ADD COLUMN {column} {definition}')
             onboarding_role_columns={r[1] for r in self._conn.execute('PRAGMA table_info(staff_onboarding_roles)')}
             if 'completion_role_ids' not in onboarding_role_columns:
@@ -277,6 +277,20 @@ class Database:
                 self._conn.execute('ALTER TABLE staff_onboarding_members ADD COLUMN panel_channel_id TEXT')
             if 'trigger_role_id' not in onboarding_member_columns:
                 self._conn.execute('ALTER TABLE staff_onboarding_members ADD COLUMN trigger_role_id TEXT')
+            # The normal onboarding panel belongs in the configured onboarding
+            # channel. Upgrade legacy private-thread defaults once; managers can
+            # still explicitly opt back into private threads with /onboarding configure.
+            self._conn.execute('CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)')
+            if not self._conn.execute("SELECT 1 FROM schema_migrations WHERE name='onboarding_shared_panel_default_v1'").fetchone():
+                self._conn.execute('SAVEPOINT onboarding_shared_panel_default_v1')
+                try:
+                    self._conn.execute("UPDATE staff_onboarding_settings SET panel_mode='shared',baseline_ready=0 WHERE panel_mode='private'")
+                    self._conn.execute("INSERT INTO schema_migrations(name,applied_at) VALUES('onboarding_shared_panel_default_v1',?)",(now_iso(),))
+                    self._conn.execute('RELEASE SAVEPOINT onboarding_shared_panel_default_v1')
+                except Exception:
+                    self._conn.execute('ROLLBACK TO SAVEPOINT onboarding_shared_panel_default_v1')
+                    self._conn.execute('RELEASE SAVEPOINT onboarding_shared_panel_default_v1')
+                    raise
             from core.category_refresh_schema import SCHEMA as CATEGORY_REFRESH_SCHEMA
             self._conn.executescript(CATEGORY_REFRESH_SCHEMA)
             refresh_columns={r[1] for r in self._conn.execute('PRAGMA table_info(ticket_category_refresh)')}
