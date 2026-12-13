@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock,patch
 import discord
 from core.database import Database
 from cogs.tickets import Tickets,TicketModal
-from cogs.staff_onboarding_commands import ResourceEditModal,RequiredResourcesModal
+from cogs.staff_onboarding_commands import ResourceEditModal,OptionalResourcesModal,StaffOnboardingGroup
 
 class Member:
     def __init__(self,id,roles):self.id=id;self.roles=[SimpleNamespace(id=x) for x in roles]
@@ -49,19 +49,72 @@ class Changes(unittest.IsolatedAsyncioTestCase):
         qs=[{'label':'Staff Guide','style':'short','required':1,'max_length':100}, {'label':'Rules acknowledgement','style':'short','required':1,'max_length':100}, {'label':'Name','style':'short','required':1,'max_length':100}]
         modal=TicketModal('general',SimpleNamespace(),qs)
         self.assertEqual([x.style for x in modal.children],[discord.TextStyle.paragraph,discord.TextStyle.paragraph,discord.TextStyle.short])
-    async def test_edit_all_saves_four_paragraphs_atomically(self):
+    async def test_edit_all_resources_are_optional_and_saved_atomically(self):
         await self.db.execute("INSERT INTO staff_onboarding_roles(guild_id,role_id,notebook_category_id) VALUES('1','10','50')")
         row=await self.db.fetchone('SELECT * FROM staff_onboarding_roles')
         service=SimpleNamespace(guild_locks={});bot=SimpleNamespace(db=self.db,get_cog=lambda _:service)
         interaction=SimpleNamespace(guild=SimpleNamespace(id=1),user=SimpleNamespace(id=20),response=SimpleNamespace(send_message=AsyncMock()))
-        modal=RequiredResourcesModal(bot,1,10,row)
-        self.assertTrue(all(x.style==discord.TextStyle.paragraph for x in modal.children))
-        for key,field in modal.inputs.items():field._value='content '+key
+        modal=OptionalResourcesModal(bot,1,10,row)
+        self.assertTrue(all(x.style==discord.TextStyle.paragraph and not x.required for x in modal.children))
+        modal.inputs['welcome']._value='Optional welcome'
         with patch('cogs.staff_onboarding_commands.is_manager',AsyncMock(return_value=True)):
             await modal.on_submit(interaction)
         fresh=await self.db.fetchone('SELECT * FROM staff_onboarding_roles')
-        self.assertEqual([fresh[k] for k in modal.keys],['content '+k for k in modal.keys])
+        self.assertEqual([fresh[k] for k in modal.keys],['Optional welcome','','',''])
         self.assertEqual((await self.db.fetchone('SELECT kind FROM staff_onboarding_events'))['kind'],'resources_configured')
+
+    async def test_onboarding_readiness_accepts_empty_optional_resources(self):
+        from cogs.staff_onboarding_commands import onboarding_readiness_report
+        await self.db.execute("INSERT INTO staff_onboarding_settings(guild_id,enabled,baseline_ready,panel_channel_id,audit_channel_id) VALUES('1',1,1,'20','21')")
+        await self.db.execute("INSERT INTO staff_onboarding_roles(guild_id,role_id,notebook_category_id) VALUES('1','10','50')")
+        class FakeText:
+            def __init__(self,channel_id,guild):self.id,self.guild,self.name=channel_id,guild,f'channel-{channel_id}'
+            def permissions_for(self,_):return SimpleNamespace(view_channel=True,send_messages=True,send_messages_in_threads=True,create_private_threads=True,manage_threads=True,embed_links=True,read_message_history=True)
+        class FakeCategory:
+            def __init__(self,channel_id,guild):self.id,self.guild=channel_id,guild
+            def permissions_for(self,_):return SimpleNamespace(view_channel=True,manage_channels=True)
+        class Guild:
+            id=1
+            me=object()
+            def __init__(self):
+                self.channels={20:FakeText(20,self),21:FakeText(21,self),50:FakeCategory(50,self)}
+            def get_channel(self,cid):return self.channels.get(cid)
+            def get_role(self,rid):return SimpleNamespace(id=rid,name='Staff')
+        guild=Guild()
+        bot=SimpleNamespace(intents=SimpleNamespace(members=True))
+        with (
+            patch('cogs.staff_onboarding_commands.discord.TextChannel',FakeText),
+            patch('cogs.staff_onboarding_commands.discord.CategoryChannel',FakeCategory),
+            patch('cogs.staff_onboarding_commands.safe_review_channel',AsyncMock(return_value=True)),
+            patch('cogs.staff_onboarding_commands.load_config',AsyncMock(return_value={})),
+            patch('cogs.staff_onboarding_commands.sensitive_manager_roles',return_value=[SimpleNamespace(id=32,name='Manager')]),
+            patch('cogs.staff_onboarding_commands.private_thread_parent_safe',return_value=True),
+        ):
+            label,checks,blockers=await onboarding_readiness_report(bot,self.db,guild)
+        self.assertEqual(label,'READY')
+        self.assertEqual(blockers,[])
+        self.assertTrue(any('resource content is optional' in item for item in checks))
+
+    async def test_onboarding_enable_needs_role_and_category_not_resource_text(self):
+        await self.db.execute("INSERT INTO staff_onboarding_settings(guild_id) VALUES('1')")
+        await self.db.execute("INSERT INTO staff_onboarding_roles(guild_id,role_id,notebook_category_id) VALUES('1','10','50')")
+        role=SimpleNamespace(id=10)
+        category=SimpleNamespace(id=50,guild=SimpleNamespace(id=1))
+        guild=SimpleNamespace(id=1,get_role=lambda rid:role if rid==10 else None,
+                              get_channel=lambda cid:category if cid==50 else None)
+        service=SimpleNamespace(guild_locks={},event=AsyncMock())
+        bot=SimpleNamespace(db=self.db,get_cog=lambda _:service)
+        group=StaffOnboardingGroup(bot)
+        interaction=SimpleNamespace(guild=guild,user=SimpleNamespace(id=20),
+                                    response=SimpleNamespace(send_message=AsyncMock()))
+        with (
+            patch('cogs.staff_onboarding_commands.is_manager',AsyncMock(return_value=True)),
+            patch('cogs.staff_onboarding_commands.discord.CategoryChannel',type(category)),
+        ):
+            await group.get_command('enable').callback(group,interaction,True)
+        settings=await self.db.fetchone('SELECT enabled FROM staff_onboarding_settings WHERE guild_id=?',('1',))
+        self.assertEqual(settings['enabled'],1)
+        self.assertIn('enabled',interaction.response.send_message.await_args.args[0].lower())
 
     async def test_resource_editor_saves_one_section_and_guards_stale_values(self):
         await self.db.execute("INSERT INTO staff_onboarding_roles(guild_id,role_id,notebook_category_id,guide) VALUES('1','10','50','old')")

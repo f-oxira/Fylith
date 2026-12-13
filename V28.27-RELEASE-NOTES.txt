@@ -1,9 +1,0 @@
-v28.27 — RELEASE NOTES
-
-• Moderation permissions now use an independent per-command role configuration. Use /modconfig role to add or remove roles for mute, unmute, warn, kick, ban and purge individually. Existing general staff tiers no longer automatically grant moderation actions. The server owner is an explicit override; Manager+/Discord administrators configure the system but need a configured role to act.
-• /modconfig log-channel sets a log channel. Every action, including purge, attempts an embed log and a proof thread underneath the log message. No action is taken if the log channel or required checked permissions are missing at preflight. Delivery failures after the action remain possible and are surfaced and retained for review. /modconfig pending and /modcase expose uncertain state; no ambiguous send or punishment is repeated automatically.
-• Action results are embeds containing the user and ID, action and duration if relevant, reason and case number. /ban and .ban run the ban action; invalid arguments show the appropriate command's own example rather than always showing .mute.
-• Server administrators can be warned, kicked or banned where Discord permissions and strict role hierarchy allow. Discord does not permit a timeout for an administrator or server owner. The bot does not remove administrative roles. The owner and the acting moderator cannot be targeted.
-• The v28.26 Super User 403 response hotfix is included. It does not resolve previously uncertain giveaway winner jobs.
-
-See V28.27-SETUP.txt for configuration, privacy and recovery details. Proof threads inherit the log channel's permissions. Source release only; not deployed or tested in a live Discord server. Back up the real runtime data before upgrading.

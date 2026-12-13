@@ -1,4 +1,4 @@
-v28.24: Optional private strike appeals, notes and expiry reminders are documented in V28.24-SETUP.txt. Original strike and removal history is preserved.
+Current strike appeal and privacy guidance is in `docs/BOT-GUIDE.md`, section 8. Original strike and removal history is preserved.
 
 V28.21 — EVENTS AND STAFF STRIKES
 

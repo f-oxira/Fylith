@@ -42,7 +42,11 @@ CREATE TABLE IF NOT EXISTS staff_app_message_intents (
  message_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
  actor_id TEXT NOT NULL, resolved_by TEXT, resolution TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS staff_app_message_active ON staff_app_message_intents(guild_id,kind,subject_id) WHERE state != 'missing';
+DROP INDEX IF EXISTS staff_app_message_active;
+CREATE UNIQUE INDEX IF NOT EXISTS staff_app_panel_message_active ON staff_app_message_intents(guild_id,kind,subject_id)
+ WHERE kind='panel' AND state IN ('sending','uncertain');
+CREATE UNIQUE INDEX IF NOT EXISTS staff_app_review_message_active ON staff_app_message_intents(guild_id,kind,subject_id)
+ WHERE kind IN ('review','archive') AND state != 'missing';
 CREATE TABLE IF NOT EXISTS staff_app_dm_outbox (
  id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, application_id INTEGER NOT NULL,
  user_id TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
@@ -50,6 +54,17 @@ CREATE TABLE IF NOT EXISTS staff_app_dm_outbox (
  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, resolved_by TEXT, resolution TEXT
 );
 CREATE INDEX IF NOT EXISTS staff_app_dm_outbox_pending ON staff_app_dm_outbox(state,id);
+CREATE TABLE IF NOT EXISTS staff_app_dm_sessions (
+ guild_id TEXT NOT NULL, application_id INTEGER NOT NULL, user_id TEXT NOT NULL,
+ question_index INTEGER NOT NULL DEFAULT 0, prompt_message_id TEXT,
+ last_answer_message_id TEXT, state TEXT NOT NULL DEFAULT 'paused'
+ CHECK(state IN ('active','processing','paused','complete','cancelled')),
+ created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+ PRIMARY KEY(guild_id,application_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS staff_app_dm_sessions_one_active_user
+ ON staff_app_dm_sessions(user_id) WHERE state IN ('active','processing');
+CREATE INDEX IF NOT EXISTS staff_app_dm_sessions_state ON staff_app_dm_sessions(state,user_id);
 CREATE TABLE IF NOT EXISTS staff_app_onboarding_intents (
  guild_id TEXT NOT NULL, application_id INTEGER NOT NULL, user_id TEXT NOT NULL,
  state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','processing','done','skipped')),

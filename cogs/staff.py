@@ -154,4 +154,3 @@ class WeeklyGroup(app_commands.Group):
         await self.bot.db.reset_staff_weekly(str(guild.id))
         await self.bot.log_event(guild, 'config_changed', f'Weekly staff activity manually reset by {interaction.user.mention} ({interaction.user.id}). All-time totals are unchanged.')
         await interaction.followup.send('Weekly staff activity reset. All-time totals are unchanged. Run this again whenever you want to begin a new week.', ephemeral=True)
-

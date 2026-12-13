@@ -60,20 +60,21 @@ Rename the primary command group to `/onboarding`, preserving the old command du
 Create one guided configuration panel:
 - Overview/readiness
 - General settings
-- Trigger roles
-- Welcome message
-- Resources
-- Checklist/tasks
+- Trigger roles and their notebook categories
+- Optional welcome messages and resources
+- Optional checklist/tasks
 - Completion requirements
 - Active onboarding sessions
 - Preview/test flow
 
-Simplify the member journey:
-1. Welcome and instructions.
-2. Required resources in a clear order.
-3. Checklist with progress.
-4. Clear outstanding requirements.
-5. Completion confirmation.
+Keep role-specific resources optional and ordered when configured:
+1. Show welcome and instructions when configured.
+2. Show any configured resources in a clear order.
+3. Show a checklist and progress when tasks are configured.
+4. Explain outstanding requirements.
+5. Confirm completion once the private notebook and any configured required tasks are ready.
+
+Enabling onboarding must not require welcome/guide/rules/training text; a valid trigger role and its notebook category are the required per-role settings.
 
 Preserve existing features and tables, including role-specific resource content, multipart delivery, private notebooks/audit and recovery states. Do not replace robust existing delivery safeguards with a simpler but less safe implementation.
 

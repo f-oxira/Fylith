@@ -284,6 +284,29 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('declined',await self.service.decide(self.guild,self.user,60,81,'no'))
         self.assertEqual((await self.record())['status'],'declined')
 
+    async def test_manager_can_use_member_panel_and_action_is_audited(self):
+        await self.db.execute("UPDATE staff_onboarding_settings SET panel_mode='shared'")
+        self.parent.send=AsyncMock(return_value=SimpleNamespace(id=81))
+        await self.pending()
+        async with self.service.member_lock(1,10):await self.service.process_member(self.guild,10)
+
+        manager=Entity(40,name='manager')
+        manager.guild=self.guild
+        interaction=SimpleNamespace(
+            guild=self.guild,user=manager,channel_id=60,message=SimpleNamespace(id=81),
+            response=SimpleNamespace(send_message=AsyncMock(),defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        with patch('cogs.staff_onboarding.is_manager',AsyncMock(return_value=True)), patch.object(self.service,'process_member',AsyncMock()):
+            await OnboardingView(self.bot,1,10).decide(interaction,'yes')
+
+        row=await self.record()
+        event=await self.db.fetchone("SELECT actor_id FROM staff_onboarding_events WHERE kind='accepted' ORDER BY id DESC LIMIT 1")
+        self.assertEqual(row['status'],'accepted')
+        self.assertEqual(event['actor_id'],'40')
+        interaction.response.defer.assert_awaited_once()
+        interaction.followup.send.assert_awaited_once()
+
     async def test_shared_panel_uncertain_send_does_not_duplicate(self):
         await self.db.execute("UPDATE staff_onboarding_settings SET panel_mode='shared'")
         self.parent.send=AsyncMock(side_effect=RuntimeError('response lost'));await self.pending()
@@ -429,3 +452,66 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
             await self.service.cog_load();await self.service.cog_unload()
         self.assertEqual((await self.record())['resources_state'],'uncertain')
         self.assertEqual((await self.db.fetchone('SELECT state FROM staff_onboarding_resource_parts'))['state'],'uncertain')
+
+    async def test_role_update_immediately_processes_and_delivers_panel(self):
+        before=SimpleNamespace(id=10,roles=[],guild=self.guild)
+        after=SimpleNamespace(id=10,roles=[self.staffrole],guild=self.guild)
+        self.service.observe=AsyncMock()
+        self.service.process_member=AsyncMock()
+        self.service.deliver_events=AsyncMock()
+
+        await self.service.on_member_update(before,after)
+
+        self.service.observe.assert_awaited_once_with(self.guild,after)
+        self.service.process_member.assert_awaited_once_with(self.guild,'10')
+        self.service.deliver_events.assert_awaited_once_with(self.guild)
+
+    async def test_configured_role_assignment_sends_onboarding_panel(self):
+        before=SimpleNamespace(id=10,roles=[],guild=self.guild)
+        self.user.guild=self.guild
+        async def create_thread(**kw):
+            thread=Thread(80,self.guild,60,kw['name'],99)
+            self.channels[80]=thread
+            return thread
+        self.parent.create_thread=AsyncMock(side_effect=create_thread)
+
+        await self.service.on_member_update(before,self.user)
+
+        row=await self.record()
+        self.assertEqual(row['status'],'pending')
+        self.assertEqual((row['panel_state'],row['thread_state']),('sent','ready'))
+        self.assertEqual(self.channels[80].send.await_count,1)
+
+    async def test_first_staff_role_grant_during_baseline_is_not_silently_absorbed(self):
+        await self.db.execute("UPDATE staff_onboarding_settings SET baseline_ready=0")
+        before=SimpleNamespace(id=10,roles=[],guild=self.guild)
+        after=SimpleNamespace(id=10,roles=[self.staffrole],guild=self.guild,bot=False)
+        self.service.process_member=AsyncMock()
+        self.service.deliver_events=AsyncMock()
+
+        await self.service.on_member_update(before,after)
+
+        settings=await self.db.fetchone("SELECT baseline_ready FROM staff_onboarding_settings WHERE guild_id='1'")
+        row=await self.record()
+        self.assertEqual(settings['baseline_ready'],1)
+        self.assertEqual((row['role_id'],row['status']),('30','pending'))
+        self.service.process_member.assert_awaited_once_with(self.guild,'10')
+        self.service.deliver_events.assert_awaited_once_with(self.guild)
+
+    async def test_role_grant_is_queued_if_initial_baseline_cannot_chunk(self):
+        await self.db.execute("UPDATE staff_onboarding_settings SET baseline_ready=0")
+        self.guild.chunked=False
+        self.guild.chunk=AsyncMock(side_effect=TimeoutError)
+        before=SimpleNamespace(id=10,roles=[],guild=self.guild)
+        after=SimpleNamespace(id=10,roles=[self.staffrole],guild=self.guild,bot=False)
+
+        await self.service.on_member_update(before,after)
+
+        self.assertIsNone(await self.record())
+        queued=await self.db.fetchone("SELECT state FROM staff_onboarding_role_grants WHERE guild_id='1' AND user_id='10' AND role_id='30'")
+        self.assertEqual(queued['state'],'queued')
+        self.guild.chunked=True
+        self.assertTrue(await self.service.baseline(self.guild))
+        self.assertEqual((await self.record())['status'],'pending')
+        queued=await self.db.fetchone("SELECT state FROM staff_onboarding_role_grants WHERE guild_id='1' AND user_id='10' AND role_id='30'")
+        self.assertEqual(queued['state'],'processed')

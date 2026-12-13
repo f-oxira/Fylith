@@ -18,4 +18,4 @@ Install dependencies from `requirements.txt`, then run:
 python -m pytest -p no:cacheprovider -q
 ```
 
-Latest recorded local result: **854 passed, 11 warnings**. Tests and mocked command registration do not establish live Discord permissions, delivery, production data-upgrade safety, or deployment readiness.
+Latest local result: **872 passed, 11 warnings**. Tests and mocked command registration do not establish live Discord permissions, delivery, production data-upgrade safety, or deployment readiness.

@@ -15,10 +15,10 @@ async def reserve_panel(db, guild_id, channel_id, actor_id):
         try:
             c.execute('BEGIN IMMEDIATE')
             settings = c.execute('SELECT panel_channel_id,panel_message_id FROM staff_app_settings WHERE guild_id=?', (gid,)).fetchone()
-            if not settings or settings['panel_message_id'] or (settings['panel_channel_id'] and settings['panel_channel_id'] != cid):
+            if not settings or (settings['panel_channel_id'] and settings['panel_channel_id'] != cid):
                 c.rollback()
                 return None
-            if c.execute("SELECT 1 FROM staff_app_message_intents WHERE guild_id=? AND kind='panel' AND subject_id='panel' AND state!='missing'", (gid,)).fetchone():
+            if c.execute("SELECT 1 FROM staff_app_message_intents WHERE guild_id=? AND kind='panel' AND subject_id='panel' AND state IN ('sending','uncertain')", (gid,)).fetchone():
                 c.rollback()
                 return None
             stamp = now_epoch()
@@ -52,7 +52,7 @@ async def record_panel(db, guild_id, intent_id, channel_id, message_id, *, resol
                 c.rollback()
                 return False
             settings = c.execute('SELECT panel_channel_id,panel_message_id FROM staff_app_settings WHERE guild_id=?', (gid,)).fetchone()
-            if not settings or (settings['panel_channel_id'] and settings['panel_channel_id'] != cid) or (settings['panel_message_id'] and settings['panel_message_id'] != mid):
+            if not settings or (settings['panel_channel_id'] and settings['panel_channel_id'] != cid):
                 c.execute("UPDATE staff_app_message_intents SET state='uncertain',message_id=?,updated_at=? WHERE id=?", (mid, now_epoch(), intent['id']))
                 c.commit()
                 return False

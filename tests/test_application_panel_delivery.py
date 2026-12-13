@@ -16,6 +16,16 @@ async def db(tmp_path):
     await db.close()
 
 
+def test_applications_config_command_has_interactive_controls():
+    from types import SimpleNamespace
+    from cogs.applications import ApplicationConfigView
+
+    view = ApplicationConfigView(SimpleNamespace())
+    assert len([item for item in view.children if isinstance(item, __import__('discord').ui.ChannelSelect)]) == 4
+    assert any(getattr(item, 'label', '') == 'More settings and next steps' for item in view.children)
+    assert all(item.row in (None, 4) for item in view.children)
+
+
 @pytest.mark.asyncio
 async def test_open_readiness_blocks_incomplete_setup(db):
     from types import SimpleNamespace
@@ -63,8 +73,176 @@ async def test_open_readiness_passes_only_with_complete_private_setup(db):
         patcher.setattr('cogs.applications.discord.TextChannel',FakeTextChannel)
         blockers=await group._application_open_blockers(guild)
     assert blockers==[]
-    panel.fetch_message.assert_awaited_once_with(11)
+    panel.fetch_message.assert_not_awaited()
     service._archive_channel.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_previously_posted_panel_remains_usable_after_a_repost(db):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from cogs.applications import Applications, ApplicationApplyView
+
+    class Member:
+        id = 4
+    await applications.ensure_settings(db, 1)
+    await applications.set_settings(db, 1, enabled=True, panel_channel_id='22', panel_message_id='100')
+    await db.execute("""INSERT INTO staff_app_message_intents
+        (guild_id,kind,subject_id,destination_id,marker,state,message_id,created_at,updated_at,actor_id)
+        VALUES('1','panel','panel','22','old-panel-marker','sent','99',1,1,'3')""")
+    bot = SimpleNamespace(db=db, user=SimpleNamespace(id=55))
+    service = Applications(bot)
+    service.start_or_resume = AsyncMock()
+    bot.get_cog = lambda _: service
+    interaction = SimpleNamespace(
+        guild=SimpleNamespace(id=1),
+        user=Member(),
+        channel_id=22,
+        message=SimpleNamespace(id=99, author=bot.user),
+        response=SimpleNamespace(send_message=AsyncMock()),
+    )
+    view = ApplicationApplyView(bot, 1)
+    with pytest.MonkeyPatch.context() as patcher:
+        patcher.setattr('cogs.applications.discord.Member', Member)
+        await view._apply(interaction)
+    service.start_or_resume.assert_awaited_once_with(interaction)
+    interaction.response.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_apply_sends_one_question_embed_at_a_time_and_waits_for_each_answer(db):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+    from cogs.applications import Applications
+
+    class Member:
+        id = 4
+        bot = False
+        send = AsyncMock(side_effect=[SimpleNamespace(id=900 + n) for n in range(7)])
+
+    class DMChannel:
+        send = AsyncMock()
+        fetch_message = AsyncMock()
+
+    await applications.ensure_settings(db, 1)
+    await applications.set_settings(db, 1, enabled=True)
+    for idx in range(7):
+        await applications.add_question(db, 1, f'Full application question {idx + 1}?')
+    member = Member()
+    guild = SimpleNamespace(id=1, get_member=lambda uid: member)
+    bot = SimpleNamespace(db=db, user=SimpleNamespace(id=55), get_guild=lambda gid: guild)
+    service = Applications(bot)
+    bot.get_cog = lambda _: service
+    service._post_application_message = AsyncMock(return_value=(True, None))
+    service._deliver_application_dms = AsyncMock()
+    interaction = SimpleNamespace(
+        guild=guild, user=member,
+        response=SimpleNamespace(send_message=AsyncMock()),
+    )
+
+    with (
+        patch('cogs.applications.discord.Member', Member),
+        patch('cogs.applications.discord.DMChannel', DMChannel),
+    ):
+        await service.start_or_resume(interaction)
+        first_prompt = member.send.await_args.kwargs['embed']
+        assert first_prompt.title.endswith('Question 1/7')
+        assert 'Full application question 1?' in first_prompt.description
+        assert member.send.await_count == 1
+
+        for idx in range(7):
+            session = await db.fetchone("SELECT * FROM staff_app_dm_sessions WHERE user_id='4'")
+            answer = SimpleNamespace(
+                guild=None, id=500 + idx, content=f'Answer {idx + 1}', author=member,
+                channel=DMChannel(), reference=SimpleNamespace(message_id=int(session['prompt_message_id']), resolved=None),
+            )
+            await service.on_message(answer)
+            if idx < 6:
+                assert member.send.await_count == idx + 2
+                next_prompt = member.send.await_args.kwargs['embed']
+                assert next_prompt.title.endswith(f'Question {idx + 2}/7')
+                assert f'Full application question {idx + 2}?' in next_prompt.description
+
+    submitted = await applications.get_application(db, 1, 1)
+    assert submitted['status'] == 'pending'
+    assert submitted['answers'] == {str(i + 1): f'Answer {i + 1}' for i in range(7)}
+    service._post_application_message.assert_awaited_once()
+    service._deliver_application_dms.assert_awaited_once_with(guild, 1)
+
+
+@pytest.mark.asyncio
+async def test_final_dm_page_submits_against_the_original_guild(db):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from cogs.applications import Applications
+
+    await applications.ensure_settings(db, 1)
+    await applications.set_settings(db, 1, enabled=True)
+    question_id, _ = await applications.add_question(db, 1, 'Why apply?')
+    draft_id, _ = await applications.create_draft(db, 1, 4)
+    await applications.save_answers(db, 1, draft_id, 4, {str(question_id): 'Because I can help.'})
+    member = SimpleNamespace(id=4)
+    guild = SimpleNamespace(id=1, get_member=lambda uid: member)
+    bot = SimpleNamespace(db=db, get_guild=lambda gid: guild)
+    service = Applications(bot)
+    service._post_application_message = AsyncMock(return_value=(True, None))
+    service._deliver_application_dms = AsyncMock()
+
+    result = await service.submit_draft_for_member(1, 4, {'id': draft_id})
+
+    submitted = await applications.get_application(db, 1, draft_id)
+    assert submitted['status'] == 'pending'
+    assert 'submitted' in result.lower()
+    service._post_application_message.assert_awaited_once()
+    service._deliver_application_dms.assert_awaited_once_with(guild, draft_id)
+
+
+@pytest.mark.asyncio
+async def test_resuming_saved_draft_sends_first_unanswered_question(db):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from cogs.applications import Applications
+
+    await applications.ensure_settings(db, 1)
+    await applications.set_settings(db, 1, enabled=True)
+    question_ids=[]
+    for i in range(3):
+        qid,_=await applications.add_question(db,1,f'Question {i+1}?')
+        question_ids.append(str(qid))
+    draft_id,_=await applications.create_draft(db,1,4)
+    await applications.save_answers(db,1,draft_id,4,{question_ids[0]:'Saved answer'})
+    await db.execute("INSERT INTO staff_app_dm_sessions(guild_id,application_id,user_id,question_index,state,created_at,updated_at) VALUES('1',?, '4', 0, 'paused', 1, 1)",(draft_id,))
+
+    member=SimpleNamespace(id=4,send=AsyncMock(return_value=SimpleNamespace(id=901)))
+    guild=SimpleNamespace(id=1)
+    service=Applications(SimpleNamespace(db=db,user=SimpleNamespace(id=55)))
+    sent,message=await service.start_dm_conversation(guild,member,await applications.get_draft(db,1,draft_id,4))
+
+    assert sent
+    assert 'Question 2/3' in message
+    embed=member.send.await_args.kwargs['embed']
+    assert embed.title.endswith('Question 2/3')
+    assert 'Question 2?' in embed.description
+    session=await db.fetchone("SELECT * FROM staff_app_dm_sessions WHERE guild_id='1' AND application_id=?",(draft_id,))
+    assert (session['state'],session['question_index'],session['prompt_message_id'])==('active',1,'901')
+
+
+@pytest.mark.asyncio
+async def test_open_command_does_not_block_on_readiness_report(db):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+    from cogs.applications import ApplicationsGroup
+
+    group = ApplicationsGroup(SimpleNamespace(db=db))
+    group._manager_only = AsyncMock(return_value=True)
+    interaction = SimpleNamespace(
+        guild=SimpleNamespace(id=1),
+        response=SimpleNamespace(send_message=AsyncMock()),
+    )
+    with patch('cogs.applications.apps.set_settings', new=AsyncMock()) as save_settings:
+        await group.get_command('open').callback(group, interaction)
+    save_settings.assert_awaited_once_with(db, 1, enabled=True)
+    assert 'open' in interaction.response.send_message.await_args.args[0].lower()
 
 
 @pytest.mark.asyncio
@@ -81,7 +259,12 @@ async def test_concurrent_reservation_and_persistent_resolution(db):
     assert (settings['panel_channel_id'], settings['panel_message_id']) == ('22', '99')
     row = await db.fetchone('SELECT * FROM staff_app_message_intents WHERE id=?', (intent['id'],))
     assert (row['state'], row['resolved_by']) == ('sent', '5')
-    assert not await delivery.reserve_panel(db, 1, 22, 5)
+    second = await delivery.reserve_panel(db, 1, 22, 5)
+    assert second and second['id'] != intent['id']
+    assert await delivery.record_panel(db, 1, second['id'], 22, 100)
+    settings = await applications.get_settings(db, 1)
+    assert settings['panel_message_id'] == '100'
+    assert (await db.fetchone("SELECT COUNT(*) AS n FROM staff_app_message_intents WHERE guild_id='1' AND kind='panel' AND state='sent'"))['n'] == 2
 
 
 @pytest.mark.asyncio
@@ -126,11 +309,15 @@ async def test_ambiguous_panel_send_requires_inspection_before_retry(db):
     with patch('cogs.applications.discord.TextChannel', type(channel)):
         ok, _ = await service.post_panel(guild, channel, 3)
         assert not ok
+        sent_embed = channel.send.await_args.kwargs['embed']
+        assert sent_embed.footer.text == 'Example'
         row = await db.fetchone('SELECT * FROM staff_app_message_intents WHERE guild_id=?', ('1',))
         assert row['state'] == 'uncertain'
         assert not (await service.post_panel(guild, channel, 3))[0]
         assert channel.send.await_count == 1
-        message = SimpleNamespace(id=99, author=bot.user, embeds=[SimpleNamespace(footer=SimpleNamespace(text=row['marker']))])
+        message = SimpleNamespace(id=99, author=bot.user,
+                                  embeds=[SimpleNamespace(title='Staff applications')],
+                                  components=[SimpleNamespace(children=[SimpleNamespace(custom_id='staff-app:apply:1')])])
         channel.fetch_message.return_value = message
         result = await service.resolve_panel(guild, 3, message_id='99')
         assert 'recorded' in result

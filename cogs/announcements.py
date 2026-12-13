@@ -1,5 +1,6 @@
 """Manager-controlled plain and embedded server announcements."""
 import logging
+import re
 import discord
 from discord import app_commands
 from core.config_store import load_config
@@ -31,43 +32,34 @@ class AnnounceGroup(app_commands.Group):
             return await interaction.response.send_message('You and the bot must be able to view and send in the target channel; the bot also needs Embed Links for embeds.', ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
         allowed = discord.AllowedMentions.none()
-        if mentions:
-            from cogs.announcement_config import policy
-            p=await policy(self.bot.db,guild.id)
-            if not p['enabled']:
-                return await interaction.followup.send('Announcement mentions are disabled. Enable them in the announcement configuration first.',ephemeral=True)
-            if p['broadcast']!='none' and not (getattr(user_perms,'mention_everyone',False) and getattr(bot_perms,'mention_everyone',False)):
-                return await interaction.followup.send('Both you and the bot need Mention Everyone in the destination for this broadcast.',ephemeral=True)
-            roles=[]
-            for rid in p['roles']:
-                role=guild.get_role(int(rid))
-                if not role or role.is_default():return await interaction.followup.send('An allowed role is missing or invalid; update the announcement settings.',ephemeral=True)
-                if not role.mentionable and not (getattr(user_perms,'mention_everyone',False) and getattr(bot_perms,'mention_everyone',False)):
-                    return await interaction.followup.send('Both you and the bot need Mention Everyone to notify a non-mentionable role.',ephemeral=True)
-                roles.append(role)
-            if p['broadcast']!='none' and text and ('@here' if p['broadcast']=='everyone' else '@everyone') in text:
-                return await interaction.followup.send('The message contains a different broadcast mention than the configured one. Remove it before retrying.',ephemeral=True)
-            users=[discord.Object(id=int(uid)) for uid in p['users']]
-            tokens=([f"@{p['broadcast']}"] if p['broadcast']!='none' else [])+[r.mention for r in roles]+[f'<@{u.id}>' for u in users]
-            content=' '.join(tokens)
-            if text:content=(content+'\n' if content else '')+text
-            if utf16_length(content)>2000:return await interaction.followup.send('The announcement and configured mentions exceed Discord’s 2,000-character content limit; shorten the text or recipient list.',ephemeral=True)
-            text=content or None
-            allowed=discord.AllowedMentions(everyone=p['broadcast']!='none',roles=roles,users=users,replied_user=False)
+        mention_text = text if text is not None else (embed.description if embed else None)
+        if mentions and mention_text:
+            mentions_everyone = '@everyone' in mention_text or '@here' in mention_text
+            if mentions_everyone and not getattr(bot_perms, 'mention_everyone', False):
+                return await interaction.followup.send('The bot needs Mention Everyone in the destination to send @everyone or @here.', ephemeral=True)
+            for match in re.findall(r'<@&([0-9]+)>', mention_text):
+                role = guild.get_role(int(match))
+                if role is None or role.is_default():
+                    return await interaction.followup.send('The message contains a role mention that is not a role in this server.', ephemeral=True)
+                if not role.mentionable and not (getattr(user_perms, 'mention_everyone', False) and getattr(bot_perms, 'mention_everyone', False)):
+                    return await interaction.followup.send('Both you and the bot need Mention Everyone to notify a non-mentionable role.', ephemeral=True)
+            allowed = discord.AllowedMentions(everyone=True, roles=True, users=True, replied_user=False)
+            if embed is not None:
+                # Discord never parses mentions inside embeds. Put only the
+                # intentional mention tokens in message content so the choice
+                # has the same effect for embedded announcements.
+                text = ' '.join(re.findall(r'@everyone|@here|<@!?[0-9]+>|<@&[0-9]+>', mention_text)) or None
+                if text and utf16_length(text) > 2000:
+                    return await interaction.followup.send('Too many mention tokens for Discord’s 2,000-character message limit.', ephemeral=True)
         try:
             await channel.send(content=text, embed=embed, allowed_mentions=allowed)
         except discord.HTTPException:
             log.exception('Announcement could not be confirmed in channel %s', channel.id)
             return await interaction.followup.send('Could not confirm the announcement. Check the channel before retrying to avoid a duplicate.', ephemeral=True)
-        await interaction.followup.send(f'Announcement posted in {channel.mention}. ' + ('Configured mentions were requested.' if mentions else 'Mentions were disabled.'), ephemeral=True)
-
-    @app_commands.command(name='config', description='Configure optional announcement mentions')
-    async def config(self,interaction:discord.Interaction):
-        from cogs.announcement_config import open_config
-        await open_config(self.bot,interaction)
+        await interaction.followup.send(f'Announcement posted in {channel.mention}. ' + ('Mentions were enabled for this command.' if mentions else 'Mentions were disabled for this command.'), ephemeral=True)
 
     @app_commands.command(name='plain', description='Post a plain-text announcement')
-    @app_commands.describe(message='Announcement text', channel='Destination; defaults to this channel')
+    @app_commands.describe(message='Announcement text', channel='Destination; defaults to this channel', mentions='Allow mentions in this announcement only')
     async def plain(self, interaction: discord.Interaction, message: str, channel: discord.TextChannel = None, mentions: bool = False):
         message = message.strip()
         if not 1 <= utf16_length(message) <= 2000:
@@ -75,7 +67,7 @@ class AnnounceGroup(app_commands.Group):
         await self.post(interaction, channel, text=message, mentions=mentions)
 
     @app_commands.command(name='embed', description='Post an embedded announcement')
-    @app_commands.describe(title='Embed title', message='Announcement text', channel='Destination; defaults to this channel')
+    @app_commands.describe(title='Embed title', message='Announcement text', channel='Destination; defaults to this channel', mentions='Allow mentions in this announcement only')
     async def embed(self, interaction: discord.Interaction, title: str, message: str, channel: discord.TextChannel = None, mentions: bool = False):
         title, message = title.strip(), message.strip()
         if not 1 <= utf16_length(title) <= 256 or not 1 <= utf16_length(message) <= 4000:

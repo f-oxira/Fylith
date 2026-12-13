@@ -227,8 +227,6 @@ class Database:
             self._conn.executescript(EVENT_STRIKE_SCHEMA)
             from core.moderation_schema import SCHEMA as MODERATION_SCHEMA
             self._conn.executescript(MODERATION_SCHEMA)
-            from core.announcement_schema import SCHEMA as ANNOUNCEMENT_SCHEMA
-            self._conn.executescript(ANNOUNCEMENT_SCHEMA)
             from core.aio_update_schema import SCHEMA as AIO_UPDATE_SCHEMA
             self._conn.executescript(AIO_UPDATE_SCHEMA)
             self._conn.execute("UPDATE aio_channel_intents SET state='uncertain' WHERE state='creating'")

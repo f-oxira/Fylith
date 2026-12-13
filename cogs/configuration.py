@@ -148,7 +148,6 @@ DASH_BUTTONS = [
     ("permissions", "🔐 Permissions", discord.ButtonStyle.primary),
     ("blacklist", "🚫 Blacklist", discord.ButtonStyle.danger),
     ("moderation", "🛡️ Moderation", discord.ButtonStyle.primary),
-    ("announcements", "📣 Announcements", discord.ButtonStyle.primary),
     ("onboarding", "📘 Onboarding", discord.ButtonStyle.primary),
     ("aio", "⚙️ Update Configuration", discord.ButtonStyle.success),
     ("view", "👁️ View", discord.ButtonStyle.secondary),
@@ -488,8 +487,8 @@ class ConfigDashboard(commands.Cog):
         embed.add_field(name="🔐 Permissions", value="Current effective permission roles", inline=True)
         embed.add_field(name="🚫 Blacklist", value="Blacklist rules; management requires High Staff+", inline=True)
         embed.add_field(name="🛡️ Moderation", value="Command-specific roles and proof log channel", inline=True)
-        embed.add_field(name="📣 Announcements", value="Optional announcement mention settings", inline=True)
-        embed.add_field(name="📘 Onboarding", value="Staff panels and role-specific resources", inline=True)
+        embed.add_field(name="📣 Announcements", value="Manager+ can opt into mentions with the /announce command toggle", inline=True)
+        embed.add_field(name="📘 Onboarding", value="Staff panels and optional role-specific resources", inline=True)
         embed.add_field(name="⚙️ Update Configuration", value="Preview and create missing channels; no moves or deletions", inline=True)
         embed.add_field(name="👁️ View", value="Show current configuration", inline=True)
         embed.add_field(name="🗑️ Reset", value="Reset a section to defaults", inline=True)
@@ -502,9 +501,6 @@ class ConfigDashboard(commands.Cog):
         if page == 'moderation':
             from cogs.moderation_ui import open_moderation
             return await open_moderation(self.bot,interaction)
-        if page == 'announcements':
-            from cogs.announcement_config import open_config
-            return await open_config(self.bot,interaction)
         if page == 'onboarding':
             from cogs.onboarding_config_ui import open_menu
             return await open_menu(self.bot,interaction)

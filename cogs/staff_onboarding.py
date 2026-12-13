@@ -30,12 +30,25 @@ class OnboardingView(SafeView):
             self.add_item(button)
 
     async def decide(self,interaction,decision):
-        if not interaction.guild or str(interaction.guild.id)!=self.gid or str(interaction.user.id)!=self.uid:
-            return await interaction.response.send_message('Only the staff member this panel belongs to can answer it.',ephemeral=True)
+        if not interaction.guild or str(interaction.guild.id)!=self.gid:
+            return await interaction.response.send_message('This onboarding panel belongs to another server.',ephemeral=True)
+        actor_id=str(interaction.user.id)
+        is_target=actor_id==self.uid
+        if not is_target and not await is_manager(interaction,self.bot.db):
+            return await interaction.response.send_message('Only the staff member this panel belongs to or a Manager+ can use it.',ephemeral=True)
+        if is_target:
+            member=interaction.user
+        else:
+            member=interaction.guild.get_member(int(self.uid))
+            if member is None:
+                try:member=await interaction.guild.fetch_member(int(self.uid))
+                except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError):member=None
+            if member is None:
+                return await interaction.response.send_message('The staff member could not be verified. Ask a manager to review onboarding.',ephemeral=True)
         service=self.bot.get_cog('StaffOnboarding')
         if not service:return await interaction.response.send_message('Onboarding is unavailable.',ephemeral=True)
         await interaction.response.defer(ephemeral=True,thinking=True)
-        result=await service.decide(interaction.guild,interaction.user,interaction.channel_id,interaction.message.id,decision)
+        result=await service.decide(interaction.guild,member,interaction.channel_id,interaction.message.id,decision,actor_id=actor_id)
         await interaction.followup.send(result,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -46,7 +59,7 @@ class StaffOnboarding(commands.Cog):
         self.event_cursors={}
 
     async def maybe_complete(self,guild,user_id):
-        """Complete only after private resources and required checklist items are ready."""
+        """Complete after notebook setup and any configured required checklist items are ready."""
         await mark_onboarding_complete(self.db,guild.id,user_id)
         row=await self.db.fetchone('SELECT status FROM staff_onboarding_members WHERE guild_id=? AND user_id=?',(str(guild.id),str(user_id)))
         return bool(row and row['status']=='completed')
@@ -121,18 +134,21 @@ class StaffOnboarding(commands.Cog):
             try:await self.task
             except asyncio.CancelledError:pass
 
-    async def baseline(self,guild):
-        """Existing staff are inventoried silently when detection is enabled."""
+    async def baseline(self,guild,*,exclude_user_ids=()):
+        """Inventory existing staff silently, except members with a live new-role event."""
         gid=str(guild.id)
+        excluded={str(uid) for uid in exclude_user_ids}
         if not guild.chunked:
             try:await guild.chunk(cache=True)
             except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError):return False
         if not guild.chunked:return False
         roles=await self.db.fetchall('SELECT * FROM staff_onboarding_roles WHERE guild_id=?',(gid,))
         if not roles:return False
-        members=[(str(m.id),choose_staff_role(m,roles)) for m in guild.members if not m.bot]
+        queued_grants=await self.db.fetchall("SELECT DISTINCT user_id FROM staff_onboarding_role_grants WHERE guild_id=? AND state='queued'",(gid,))
+        excluded.update(str(row['user_id']) for row in queued_grants)
+        members=[(str(m.id),choose_staff_role(m,roles)) for m in guild.members if not m.bot and str(m.id) not in excluded]
         configured={str(role['role_id']) for role in roles}
-        held_by_user={str(m.id):[str(role.id) for role in m.roles if str(role.id) in configured] for m in guild.members if not m.bot}
+        held_by_user={str(m.id):[str(role.id) for role in m.roles if str(role.id) in configured] for m in guild.members if not m.bot and str(m.id) not in excluded}
         async with self.db._lock:
             c=self.db._conn
             try:
@@ -153,8 +169,36 @@ class StaffOnboarding(commands.Cog):
                             c.execute("INSERT OR IGNORE INTO staff_onboarding_role_triggers(guild_id,user_id,role_id,state,created_at,updated_at) VALUES(?,?,?,'baseline',?,?)",(gid,uid,held_role,stamp,stamp))
                 c.execute('UPDATE staff_onboarding_settings SET baseline_ready=1 WHERE guild_id=?',(gid,))
                 c.execute("INSERT INTO staff_onboarding_events(guild_id,kind,created_at,detail) VALUES(?,'baseline',?,'Existing staff inventoried without announcements')",(gid,now_epoch()))
-                c.commit();return True
+                c.commit()
             except Exception:c.rollback();raise
+        await self.process_pending_role_grants(guild)
+        return True
+
+    async def process_pending_role_grants(self,guild):
+        """Promote explicit first-role events deferred while baseline was incomplete."""
+        gid=str(guild.id)
+        rows=await self.db.fetchall("SELECT * FROM staff_onboarding_role_grants WHERE guild_id=? AND state='queued' ORDER BY created_at,user_id,role_id",(gid,))
+        users={str(row['user_id']) for row in rows}
+        for uid in users:
+            member=guild.get_member(int(uid))
+            if member is None:
+                try:member=await guild.fetch_member(int(uid))
+                except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError):continue
+            grants=[row for row in rows if str(row['user_id'])==uid]
+            held={str(role.id) for role in member.roles}
+            active=[row for row in grants if str(row['role_id']) in held]
+            if active:
+                await self.observe(guild,member)
+            stamp=now_epoch()
+            async with self.db._lock:
+                c=self.db._conn
+                try:
+                    c.execute('BEGIN IMMEDIATE')
+                    for grant in grants:
+                        state='processed' if str(grant['role_id']) in held else 'cancelled'
+                        c.execute("UPDATE staff_onboarding_role_grants SET state=?,updated_at=? WHERE guild_id=? AND user_id=? AND role_id=? AND state='queued'",(state,stamp,gid,uid,str(grant['role_id'])))
+                    c.commit()
+                except Exception:c.rollback();raise
 
     async def observe(self,guild,member):
         if member.bot:return
@@ -220,9 +264,37 @@ class StaffOnboarding(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_update(self,before,after):
-        if {r.id for r in before.roles}=={r.id for r in after.roles}:return
-        async with self.guild_locks.setdefault(str(after.guild.id),asyncio.Lock()):
-            await self.observe(after.guild,after)
+        before_roles={str(r.id) for r in before.roles}
+        after_roles={str(r.id) for r in after.roles}
+        if before_roles==after_roles:return
+        guild=after.guild;gid=str(guild.id);uid=str(after.id)
+        try:
+            async with self.guild_locks.setdefault(gid,asyncio.Lock()):
+                settings=await self.db.fetchone('SELECT enabled,baseline_ready FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
+                if settings and settings['enabled'] and not settings['baseline_ready']:
+                    configured=await self.db.fetchall('SELECT role_id FROM staff_onboarding_roles WHERE guild_id=?',(gid,))
+                    configured_ids={str(row['role_id']) for row in configured}
+                    added_staff_roles=(after_roles-before_roles)&configured_ids
+                    first_staff_grant=bool(added_staff_roles) and not (before_roles&configured_ids)
+                    tracked=await self.db.fetchone('SELECT 1 FROM staff_onboarding_members WHERE guild_id=? AND user_id=?',(gid,uid))
+                    if first_staff_grant and not tracked:
+                        stamp=now_epoch()
+                        for role_id in added_staff_roles:
+                            await self.db.execute("""INSERT OR IGNORE INTO staff_onboarding_role_grants(guild_id,user_id,role_id,state,created_at,updated_at)
+                                VALUES(?,?,?,'queued',?,?)""",(gid,uid,role_id,stamp,stamp))
+                        # Keep this explicit first-role event durable if the
+                        # guild cannot be fully chunked yet; baseline will exclude
+                        # and promote it once inventory succeeds.
+                        await self.baseline(guild,exclude_user_ids={uid})
+                await self.observe(guild,after)
+                settings=await self.db.fetchone('SELECT enabled,baseline_ready FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
+                if settings and settings['enabled'] and settings['baseline_ready']:
+                    async with self.member_lock(gid,uid):
+                        await self.process_member(guild,uid)
+                    await self.deliver_events(guild)
+        except asyncio.CancelledError:raise
+        except Exception:
+            log.exception('Role update onboarding failed for guild %s user %s (added roles: %s)',gid,uid,','.join(sorted(after_roles-before_roles)))
 
     async def reconcile_guild(self,guild):
         gid=str(guild.id)
@@ -230,7 +302,10 @@ class StaffOnboarding(commands.Cog):
             setting=await self.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
             if not setting or not setting['enabled']:return
             if not setting['baseline_ready']:
-                await self.baseline(guild);return
+                if not await self.baseline(guild):return
+                setting=await self.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
+                if not setting or not setting['enabled'] or not setting['baseline_ready']:return
+            await self.process_pending_role_grants(guild)
             if not guild.chunked:
                 try:await guild.chunk(cache=True)
                 except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError):return
@@ -536,8 +611,6 @@ class StaffOnboarding(commands.Cog):
     async def ensure_notebook(self,guild,member,row,config):
         gid,uid=str(guild.id),str(member.id)
         if row['notebook_state']=='uncertain' or row['resources_state']=='uncertain':return
-        if any(not str(config[x]).strip() for x in ('welcome','guide','rules','training')):
-            await self.update(gid,uid,last_error='A manager must configure welcome, guide, rules and training before onboarding can complete');return
         if not guild.chunked:
             try:await guild.chunk(cache=True)
             except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError):
@@ -681,8 +754,9 @@ class StaffOnboarding(commands.Cog):
         await self.update(gid,uid,notebook_state='archived')
         await self.event(gid,'notebook_archived',uid=uid,detail=str(channel.id))
 
-    async def decide(self,guild,user,channel_id,message_id,decision):
+    async def decide(self,guild,user,channel_id,message_id,decision,*,actor_id=None):
         gid,uid=str(guild.id),str(user.id)
+        actor_id=str(actor_id if actor_id is not None else user.id)
         async with self.member_lock(gid,uid):
             row=await self.db.fetchone('SELECT * FROM staff_onboarding_members WHERE guild_id=? AND user_id=?',(gid,uid))
             setting=await self.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
@@ -720,17 +794,19 @@ class StaffOnboarding(commands.Cog):
                         c.execute("UPDATE staff_onboarding_role_triggers SET state=?,updated_at=? WHERE guild_id=? AND user_id=? AND role_id=? AND state='active'",('accepted' if decision=='yes' else 'declined',now_epoch(),gid,uid,row['trigger_role_id']))
                         c.execute('UPDATE staff_onboarding_members SET trigger_role_id=NULL WHERE guild_id=? AND user_id=?',(gid,uid))
                     c.execute("""INSERT INTO staff_onboarding_events(guild_id,user_id,actor_id,role_id,kind,created_at,delivery,destination_id)
-                        VALUES(?,?,?,?,?,?,?,?)""",(gid,uid,uid,row['trigger_role_id'] or row['role_id'],'accepted' if decision=='yes' else 'declined',now_epoch(),'pending' if decision=='no' and setting['audit_channel_id'] else 'none',setting['audit_channel_id'] if decision=='no' else None))
+                        VALUES(?,?,?,?,?,?,?,?)""",(gid,uid,actor_id,row['trigger_role_id'] or row['role_id'],'accepted' if decision=='yes' else 'declined',now_epoch(),'pending' if decision=='no' and setting['audit_channel_id'] else 'none',setting['audit_channel_id'] if decision=='no' else None))
                     c.commit()
                 except Exception:c.rollback();raise
             if decision=='no':return 'Onboarding was declined for now. An administrator can restart it later.'
             await self.process_member(guild,uid)
             fresh=await self.db.fetchone('SELECT status,notebook_state,resources_state FROM staff_onboarding_members WHERE guild_id=? AND user_id=?',(gid,uid))
             if fresh['status']=='completed':
-                return 'Onboarding complete: your private notebook, resources and required checklist tasks are ready.'
+                if actor_id!=uid:return 'Onboarding is complete for this staff member: their private notebook is ready and any configured required checklist tasks are complete.'
+                return 'Onboarding complete: your private notebook is ready and any configured required checklist tasks are complete.'
             if fresh['notebook_state']=='ready' and fresh['resources_state']=='sent':
-                return 'Your private notebook and resources are ready. Complete the remaining required checklist tasks using /onboarding progress.'
-            return 'Onboarding accepted. Notebook or resource delivery is pending; an administrator can check its status.'
+                if actor_id!=uid:return 'This staff member’s private notebook is ready. They can complete any configured required checklist tasks using /onboarding progress.'
+                return 'Your private notebook is ready. Complete any configured required checklist tasks using /onboarding progress.'
+            return 'Onboarding accepted. Notebook setup is pending; an administrator can check its status.'
 
     async def admin(self,guild,member,action,actor_id):
         gid,uid=str(guild.id),str(member.id)

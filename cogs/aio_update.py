@@ -30,6 +30,15 @@ SPECS=(
  ('winner_ticket_log_channel_id','winner-ticket-logs','text','aio_log_category_id',None),
  ('transcript_channel_id','ticket-transcripts','text','aio_log_category_id',None),
  ('suggestions_review_channel_id','suggestion-review','text','aio_log_category_id',None),
+ ('health_manager_channel_id','manager-health-alerts','text','aio_log_category_id',None),
+ ('staff_onboarding_panel_channel_id','staff-onboarding','text','aio_panel_category_id',None),
+ ('staff_onboarding_audit_channel_id','staff-onboarding-audit','text','aio_log_category_id',None),
+ ('application_panel_channel_id','staff-applications','text','aio_panel_category_id',None),
+ ('application_review_channel_id','application-review','text','aio_log_category_id',None),
+ ('application_accepted_channel_id','applications-accepted','text','aio_log_category_id',None),
+ ('application_denied_channel_id','applications-denied','text','aio_log_category_id',None),
+ ('strike_log_channel_id','strike-logs','text','aio_log_category_id',None),
+ ('private_strike_review_channel_id','strike-appeal-review','text','aio_log_category_id',None),
 )
 
 
@@ -47,8 +56,24 @@ async def plan(bot,guild):
     intents=await bot.db.fetchall('SELECT * FROM aio_channel_intents WHERE guild_id=?',(str(guild.id),))
     intents={x['config_key']:x for x in intents}
     items=[];outcomes={}
+    native_sources={
+        'health_manager_channel_id':('manager_health_channels','channel_id'),
+        'staff_onboarding_panel_channel_id':('staff_onboarding_settings','panel_channel_id'),
+        'staff_onboarding_audit_channel_id':('staff_onboarding_settings','audit_channel_id'),
+        'application_panel_channel_id':('staff_app_settings','panel_channel_id'),
+        'application_review_channel_id':('staff_app_settings','review_channel_id'),
+        'application_accepted_channel_id':('staff_app_settings','accepted_channel_id'),
+        'application_denied_channel_id':('staff_app_settings','denied_channel_id'),
+        'strike_log_channel_id':('strike_settings','log_channel_id'),
+        'private_strike_review_channel_id':('private_strike_settings','channel_id'),
+    }
     for key,name,kind,parent,_ in SPECS:
-        stored=cfg['channels'].get(key);obj=by_id.get(str(stored)) if stored else None
+        stored=cfg['channels'].get(key)
+        if not stored and key in native_sources:
+            table,column=native_sources[key]
+            existing=await bot.db.fetchone(f'SELECT {column} FROM {table} WHERE guild_id=?',(str(guild.id),))
+            stored=existing[column] if existing else None
+        obj=by_id.get(str(stored)) if stored else None
         cls=discord.CategoryChannel if kind=='category' else discord.TextChannel
         if stored:
             state='reuse' if isinstance(obj,cls) else 'skip'
@@ -75,6 +100,7 @@ def plan_text(items):
         group=[x for x in items if x['state']==kind]
         if group:lines.append('**'+kind.title()+':** '+', '.join(x['name']+(' ('+x['why']+')' if kind=='skip' else '') for x in group))
     lines.append('No channels will be moved or deleted. Existing access must be reviewed. Ticket panels are not reposted automatically.')
+    lines.append('Confirmed destinations are linked for health alerts, basic onboarding, application panel/review/archive, and strike logs/private appeals. Role mappings, questions, and workflow activation still require review; AIO never opens submissions or enables onboarding automatically.')
     return '\n'.join(lines)
 
 
@@ -123,6 +149,78 @@ async def record_created(db,gid,key,channel_id):
         except Exception:c.rollback();raise
 
 
+async def aio_private_safe(guild, channel, cfg):
+    if not isinstance(channel, discord.TextChannel) or getattr(getattr(channel, 'guild', None), 'id', None) != guild.id or not guild.me:
+        return False
+    if channel.permissions_for(guild.default_role).view_channel:
+        return False
+    from cogs.tickets import sensitive_manager_roles
+    managers = {role.id for role in sensitive_manager_roles(guild, cfg)}
+    if not managers:
+        return False
+    if not guild.chunked:
+        try:
+            await guild.chunk(cache=True)
+        except (discord.HTTPException, discord.ClientException, asyncio.TimeoutError):
+            return False
+    if not guild.chunked:
+        return False
+    for role in guild.roles:
+        if role.id in managers or role.id == guild.default_role.id or role.permissions.administrator:
+            continue
+        if channel.permissions_for(role).view_channel:
+            return False
+    for member in guild.members:
+        if member.id in (guild.owner_id, guild.me.id) or member.guild_permissions.administrator:
+            continue
+        if any(role.id in managers for role in member.roles):
+            continue
+        if channel.permissions_for(member).view_channel:
+            return False
+    perms = channel.permissions_for(guild.me)
+    return all(getattr(perms, name, False) for name in ('view_channel', 'send_messages', 'embed_links', 'read_message_history'))
+
+
+async def configure_workflow_channel(bot, guild_id, key, channel_id):
+    """Link a safely-created/reused AIO destination to its feature's native settings."""
+    gid, cid = str(guild_id), str(channel_id)
+    if key == 'health_manager_channel_id':
+        old = await bot.db.fetchone('SELECT channel_id FROM manager_health_channels WHERE guild_id=?', (gid,))
+        if old and old['channel_id'] and old['channel_id'] != cid:
+            return False
+        await bot.db.execute('INSERT INTO manager_health_channels(guild_id,channel_id) VALUES(?,?) ON CONFLICT(guild_id) DO UPDATE SET channel_id=excluded.channel_id WHERE manager_health_channels.channel_id IS NULL OR manager_health_channels.channel_id=excluded.channel_id', (gid, cid))
+    elif key in ('staff_onboarding_panel_channel_id', 'staff_onboarding_audit_channel_id'):
+        col = 'panel_channel_id' if key.endswith('panel_channel_id') else 'audit_channel_id'
+        old = await bot.db.fetchone(f'SELECT {col} FROM staff_onboarding_settings WHERE guild_id=?', (gid,))
+        if old and old[col] and old[col] != cid:
+            return False
+        # New onboarding is enabled only after an operator configures trigger roles and notebook categories.
+        await bot.db.execute(f"INSERT OR IGNORE INTO staff_onboarding_settings(guild_id,{col},panel_mode) VALUES(?,?,'shared')", (gid, cid))
+        await bot.db.execute(f"UPDATE staff_onboarding_settings SET {col}=? WHERE guild_id=? AND ({col} IS NULL OR {col}=?)", (cid, gid, cid))
+    elif key.startswith('application_'):
+        from core import applications as apps
+        field = {'application_panel_channel_id':'panel_channel_id', 'application_review_channel_id':'review_channel_id',
+                 'application_accepted_channel_id':'accepted_channel_id', 'application_denied_channel_id':'denied_channel_id'}[key]
+        settings = await apps.ensure_settings(bot.db, guild_id)
+        if settings.get(field) and str(settings[field]) != cid:
+            return False
+        if not settings.get(field):
+            await apps.set_settings(bot.db, guild_id, **{field: cid, **({'panel_message_id': None} if field == 'panel_channel_id' else {})})
+    elif key == 'strike_log_channel_id':
+        await bot.db.execute('INSERT OR IGNORE INTO strike_settings(guild_id,maximum) VALUES(?,3)', (gid,))
+        old = await bot.db.fetchone('SELECT log_channel_id FROM strike_settings WHERE guild_id=?', (gid,))
+        if old and old['log_channel_id'] and old['log_channel_id'] != cid:
+            return False
+        await bot.db.execute('UPDATE strike_settings SET log_channel_id=? WHERE guild_id=? AND (log_channel_id IS NULL OR log_channel_id=?)', (cid, gid, cid))
+    elif key == 'private_strike_review_channel_id':
+        await bot.db.execute('INSERT OR IGNORE INTO private_strike_settings(guild_id) VALUES(?)', (gid,))
+        old = await bot.db.fetchone('SELECT channel_id FROM private_strike_settings WHERE guild_id=?', (gid,))
+        if old and old['channel_id'] and old['channel_id'] != cid:
+            return False
+        await bot.db.execute('UPDATE private_strike_settings SET channel_id=? WHERE guild_id=? AND (channel_id IS NULL OR channel_id=?)', (cid, gid, cid))
+    return True
+
+
 async def execute(bot,interaction,cfg,items,by_id):
     guild=interaction.guild;gid=str(guild.id);created=[];skipped=[];available={}
     specmap={s[0]:s for s in SPECS}
@@ -165,6 +263,35 @@ async def execute(bot,interaction,cfg,items,by_id):
             skipped.append(item['name']+': created but saving unconfirmed; inspect before resolving');break
         if saved:created.append(item['name']);available[item['key']]=channel
         else:skipped.append(item['name']+': created but configuration changed; inspect the saved ID and created channel')
+    private_feature_keys={'health_manager_channel_id','staff_onboarding_audit_channel_id','application_review_channel_id',
+                          'application_accepted_channel_id','application_denied_channel_id','strike_log_channel_id','private_strike_review_channel_id'}
+    for item in items:
+        channel=available.get(item['key'])
+        if not channel or item['key'] not in private_feature_keys:
+            continue
+        if item['state'] != 'create' and not await aio_private_safe(guild,channel,await load_config(bot.db,gid)):
+            skipped.append(item['name']+': not linked to its feature because private Manager+ access could not be verified')
+            continue
+        try:
+            linked=await configure_workflow_channel(bot,guild.id,item['key'],channel.id)
+            if not linked:skipped.append(item['name']+': an existing feature destination was kept unchanged')
+        except Exception:
+            log.exception('Could not link AIO channel to feature settings: %s',item['key'])
+            skipped.append(item['name']+': channel exists but native feature settings could not be saved')
+    for item in items:
+        channel=available.get(item['key'])
+        if channel and item['key']=='staff_onboarding_panel_channel_id':
+            try:
+                if not await configure_workflow_channel(bot,guild.id,item['key'],channel.id):skipped.append(item['name']+': an existing feature destination was kept unchanged')
+            except Exception:
+                log.exception('Could not link onboarding panel channel')
+                skipped.append(item['name']+': channel exists but native feature settings could not be saved')
+        elif channel and item['key']=='application_panel_channel_id':
+            try:
+                if not await configure_workflow_channel(bot,guild.id,item['key'],channel.id):skipped.append(item['name']+': an existing feature destination was kept unchanged')
+            except Exception:
+                log.exception('Could not link applications panel channel')
+                skipped.append(item['name']+': channel exists but native feature settings could not be saved')
     result='Create-only configuration update finished.\nCreated and configured: '+(', '.join(created) or 'none')+'\nReused: '+(', '.join(x['name'] for x in items if x['state']=='reuse') or 'none')+'\nExisting channels updated: none. Moved: none. Deleted: none.'
     if skipped:result+='\nSkipped/review: '+'; '.join(skipped)
     result+='\nReview channel access; administrators bypass restrictions. Existing panel messages were not reposted.'

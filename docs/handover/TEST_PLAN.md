@@ -34,7 +34,7 @@ The automated tests under `tests/` cover offline state transitions, concurrency,
 - Progress and completion state persist across restart.
 - Active required checklist tasks block completion until checked; optional tasks do not block.
 - With no required tasks configured, existing notebook/resource completion remains compatible.
-- Completion-role intents are created only after the private notebook, resources and required checklist tasks are complete.
+- Completion-role intents are created only after the private notebook and any configured required checklist tasks are complete; resource text is optional.
 - Completion-role assignment is idempotent; a known failure requires explicit retry and an ambiguous result requires inspection before resolution.
 - Completion roles are not granted if the member no longer holds the triggering role; invalid roles and hierarchy/Manage Roles blockers are surfaced.
 - Existing onboarding role rows migrate additively with no completion roles by default.

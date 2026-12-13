@@ -79,6 +79,33 @@ class PermissionAndAnnouncementsTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(allowed.users)
         self.assertFalse(allowed.roles)
 
+    async def test_manager_can_opt_in_to_pings_when_bot_has_permission(self):
+        role = SimpleNamespace(id=123, mentionable=True, is_default=lambda: False)
+        guild = SimpleNamespace(id=1, me=object(), get_role=lambda role_id: role if role_id == 123 else None)
+        channel = FakeText(guild, 2)
+        channel.permissions_for = lambda who: SimpleNamespace(
+            view_channel=True,
+            send_messages=True,
+            embed_links=True,
+            mention_everyone=(who is guild.me),
+        )
+        actor = FakeMember(4)
+        inter = SimpleNamespace(
+            guild=guild,
+            user=actor,
+            channel=channel,
+            response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        group = AnnounceGroup(SimpleNamespace(db=object()))
+        content = '@everyone @here <@&123> <@456>'
+        with patch('cogs.announcements.discord.Member', FakeMember), patch('cogs.announcements.discord.TextChannel', FakeText), patch('cogs.announcements.load_config', AsyncMock(return_value={})), patch('cogs.announcements.manager', return_value=True):
+            await group.post(inter, channel, text=content, mentions=True)
+        sent = channel.send.await_args.kwargs
+        self.assertEqual(sent['content'], content)
+        self.assertEqual(sent['allowed_mentions'].to_dict()['parse'], ['everyone', 'users', 'roles'])
+        self.assertIn('Mentions were enabled', inter.followup.send.await_args.args[0])
+
     async def test_non_manager_cannot_announce(self):
         guild = SimpleNamespace(id=1)
         inter = SimpleNamespace(guild=guild, user=FakeMember(4), response=SimpleNamespace(send_message=AsyncMock()))

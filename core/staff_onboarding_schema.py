@@ -29,6 +29,13 @@ CREATE TABLE IF NOT EXISTS staff_onboarding_events (
  detail TEXT, delivery TEXT NOT NULL DEFAULT 'none', destination_id TEXT, message_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_staff_onboarding_pending ON staff_onboarding_events(delivery,guild_id,id);
+CREATE TABLE IF NOT EXISTS staff_onboarding_role_grants (
+ guild_id TEXT NOT NULL, user_id TEXT NOT NULL, role_id TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('queued','processed','cancelled')),
+ created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+ PRIMARY KEY(guild_id,user_id,role_id)
+);
+CREATE INDEX IF NOT EXISTS idx_staff_onboarding_role_grants_queue ON staff_onboarding_role_grants(guild_id,state,user_id);
 CREATE TABLE IF NOT EXISTS staff_onboarding_role_triggers (
  guild_id TEXT NOT NULL, user_id TEXT NOT NULL, role_id TEXT NOT NULL,
  state TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,

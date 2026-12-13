@@ -7,7 +7,7 @@ from core.config_store import load_config,save_config
 import cogs.tickets  # load command annotations before patching Discord channel classes
 import cogs.setup_check  # load readiness annotations before patching Discord channel classes
 import cogs.staff_onboarding_commands  # load onboarding/private-strike annotations before patching Discord channel classes
-from cogs.aio_update import plan,execute,open_update,resolve_intent
+from cogs.aio_update import plan,execute,open_update,resolve_intent,configure_workflow_channel
 
 class Role:
     def __init__(self,id,position=0):self.id=id;self.position=position;self.permissions=SimpleNamespace(administrator=False)
@@ -44,8 +44,20 @@ class AIOUpdateTests(unittest.IsolatedAsyncioTestCase):
         cfg,items,by_id=await plan(self.bot,self.guild)
         self.assertTrue(all(x['state']=='create' for x in items))
         await execute(self.bot,self.i,cfg,items,by_id)
-        self.assertEqual((self.guild.create_category.await_count,self.guild.create_text_channel.await_count),(5,10))
+        self.assertEqual((self.guild.create_category.await_count,self.guild.create_text_channel.await_count),(5,19))
         self.assertIn('Moved: none',self.i.followup.send.await_args.args[0])
+        linked=await load_config(self.db,'1')
+        self.assertTrue(await self.db.fetchone('SELECT channel_id FROM manager_health_channels WHERE guild_id=?',('1',)))
+        onboarding=await self.db.fetchone('SELECT panel_channel_id,audit_channel_id FROM staff_onboarding_settings WHERE guild_id=?',('1',))
+        self.assertEqual(onboarding['panel_channel_id'],linked['channels']['staff_onboarding_panel_channel_id'])
+        self.assertEqual(onboarding['audit_channel_id'],linked['channels']['staff_onboarding_audit_channel_id'])
+        app=await self.db.fetchone('SELECT panel_channel_id,review_channel_id,accepted_channel_id,denied_channel_id FROM staff_app_settings WHERE guild_id=?',('1',))
+        self.assertEqual(app['review_channel_id'],linked['channels']['application_review_channel_id'])
+        self.assertEqual(app['panel_channel_id'],linked['channels']['application_panel_channel_id'])
+        strike=await self.db.fetchone('SELECT log_channel_id FROM strike_settings WHERE guild_id=?',('1',))
+        private_review=await self.db.fetchone('SELECT channel_id FROM private_strike_settings WHERE guild_id=?',('1',))
+        self.assertEqual(strike['log_channel_id'],linked['channels']['strike_log_channel_id'])
+        self.assertEqual(private_review['channel_id'],linked['channels']['private_strike_review_channel_id'])
         calls=(self.guild.create_category.await_count,self.guild.create_text_channel.await_count)
         cfg,items,by_id=await plan(self.bot,self.guild);self.assertTrue(all(x['state']=='reuse' for x in items))
         await execute(self.bot,self.i,cfg,items,by_id)
@@ -60,6 +72,19 @@ class AIOUpdateTests(unittest.IsolatedAsyncioTestCase):
         inventory=self.i.followup.send.await_args_list[1].args[0]
         self.assertIn('Additional staff workflow inventory (partial)',inventory)
         self.assertIn('Applications: NOT CONFIGURED',inventory)
+
+    async def test_aio_reuses_channels_already_configured_by_features(self):
+        channel=Text(42,'manager-health-alerts');self.channels.append(channel)
+        await self.db.execute('INSERT INTO manager_health_channels(guild_id,channel_id) VALUES(?,?)',('1','42'))
+        _,items,_=await plan(self.bot,self.guild)
+        health=next(item for item in items if item['key']=='health_manager_channel_id')
+        self.assertEqual((health['state'],health['id']),('reuse','42'))
+
+    async def test_aio_does_not_replace_existing_feature_destination(self):
+        await self.db.execute('INSERT INTO manager_health_channels(guild_id,channel_id) VALUES(?,?)',('1','42'))
+        self.assertFalse(await configure_workflow_channel(self.bot,1,'health_manager_channel_id',99))
+        row=await self.db.fetchone('SELECT channel_id FROM manager_health_channels WHERE guild_id=?',('1',))
+        self.assertEqual(row['channel_id'],'42')
 
     async def test_name_collisions_and_stale_ids_are_skipped(self):
         self.channels.append(Category(7,'Support Tickets'))

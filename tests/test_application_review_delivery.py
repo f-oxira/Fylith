@@ -8,7 +8,17 @@ import pytest_asyncio
 from core.database import Database
 from core import applications as apps
 from core import application_delivery as delivery
-from cogs.applications import Applications
+from cogs.applications import Applications, ApplicationCommandReviewView, application_embed, application_question_embed, _elapsed_text
+
+
+def test_application_question_embed_prompts_one_question_and_limits_answer():
+    app = {'id': 17, 'questions': [{'id': 12, 'label': 'Why apply?', 'required': True, 'max_length': 5000}]}
+    embed = application_question_embed(app, 1, 10, 0)
+    assert embed.title.endswith('Question 1/1')
+    assert 'Why apply?' in embed.description
+    assert 'Reply directly' in embed.description
+    assert '2000 characters' in embed.description
+    assert embed.footer.text == 'staff-app-question:1:17:10:0'
 
 
 @pytest_asyncio.fixture
@@ -28,6 +38,25 @@ async def pending(db):
     return aid
 
 
+def test_application_review_command_controls_and_elapsed_content():
+    assert _elapsed_text(0, now=93_780) == 'unknown'
+    assert _elapsed_text(100, now=93_880) == '1d 2h 3m'
+    view = ApplicationCommandReviewView(SimpleNamespace(), 1, 42)
+    assert [button.label for button in view.children] == ['Accept', 'Deny']
+    embed = application_embed({
+        'id': 42,
+        'user_id': '10',
+        'status': 'pending',
+        'submitted_at': 100,
+        'questions': [{'id': 1, 'label': 'Why?'}],
+        'answers': {'1': 'I would like to help.'},
+    })
+    fields = {field.name: field.value for field in embed.fields}
+    assert '10' in fields['Applicant']
+    assert fields['Elapsed']
+    assert fields['Q1: Why?'] == 'I would like to help.'
+
+
 @pytest.mark.asyncio
 async def test_persistent_review_controls_restore_for_information_requested_after_restart(db):
     await apps.ensure_settings(db,1)
@@ -35,6 +64,8 @@ async def test_persistent_review_controls_restore_for_information_requested_afte
     for status,message_id in (('pending','201'),('information_requested','202')):
         await db.execute('INSERT INTO staff_applications(guild_id,user_id,status,questions,answers,created_at,updated_at,review_message_id,review_channel_id) VALUES(?,?,?,?,?,?,?,?,?)',
                          ('1',message_id,status,'[]','{}',1,1,message_id,'22'))
+    await db.execute('INSERT INTO staff_applications(guild_id,user_id,status,questions,answers,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+                     ('1','203','draft','[]','{}',1,1))
     bot=SimpleNamespace(db=db,user=SimpleNamespace(id=55),add_view=Mock(),wait_until_ready=AsyncMock(),is_closed=Mock(return_value=True))
     service=Applications(bot)
     await service.cog_load()
@@ -42,6 +73,9 @@ async def test_persistent_review_controls_restore_for_information_requested_afte
     review_views=[call.args[0] for call in bot.add_view.call_args_list if call.args and call.args[0].children and str(call.args[0].children[0].custom_id).startswith('staff-app:review:')]
     assert len(review_views)==2
     assert {view.application_id for view in review_views}=={1,2}
+    restored_ids=[str(call.args[0].children[0].custom_id) for call in bot.add_view.call_args_list if call.args and call.args[0].children]
+    assert any(value.startswith('staff-app:dmcontinue:1:3:203') for value in restored_ids)
+    assert any(value.startswith('staff-app:dminfo:1:2:202') for value in restored_ids)
 
 
 @pytest.mark.asyncio

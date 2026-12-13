@@ -65,7 +65,7 @@ async def additional_feature_inventory(cog,guild,cfg):
     if not app_settings:
         results.append('Applications: NOT CONFIGURED')
     elif not app_settings.get('enabled'):
-        results.append('Applications: CLOSED (safe default; run /applications config and /applications open when ready)')
+        results.append('Applications: CLOSED (safe default; configure as needed and use /applications open whenever you want)')
     else:
         service=cog.bot.get_cog('Applications')
         if service is None:results.append('Applications: BLOCKED (service is not loaded)')
