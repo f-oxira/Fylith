@@ -1,6 +1,6 @@
 # FyLith
 
-**FyLith (pronounced “Fy-Lith”) is a self-hosted Discord bot for staff operations, moderation, support, and community management. It brings the recurring work of a staff team into one configurable bot: members can open tickets, apply for staff, complete onboarding, request leave, submit suggestions, and take part in events or giveaways; managers get guarded review, configuration, and recovery tools.
+FyLith (pronounced “Fy-Lith”) is a self-hosted Discord bot for staff operations, moderation, support, and community management. It brings the recurring work of a staff team into one configurable bot: members can open tickets, apply for staff, complete onboarding, request leave, submit suggestions, and take part in events or giveaways; managers get guarded review, configuration, and recovery tools.
 
 > [!WARNING]
 > **Release candidate — staging required.** The current published source is `v28.29-rc1`. Automated tests pass, but this release has not been live-tested in a staging guild, upgraded against the operator's current database, or deployed. Do not treat the test suite as production approval.
