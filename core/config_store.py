@@ -41,6 +41,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reopen_ticket_category_id": None,
         "staff_report_category_id": None,
         "ticket_move_category_ids": [],
+        "handover_category_ids": [],
         "suggestions_channel_id": None,
         "suggestions_review_channel_id": None,
     },

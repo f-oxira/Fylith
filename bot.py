@@ -169,7 +169,12 @@ class Bot(commands.Bot):
         from cogs.ticket_ping import TicketPing
         await self.add_cog(TicketPing(self))
         from cogs.ticket_categories import TicketCategoriesGroup
+        from cogs.handover import Handover, HandoverGroup, HandoverConfigGroup
         await self.load_extension("cogs.staff_directory")
+        handover_cog = Handover(self)
+        await self.add_cog(handover_cog)
+        self.tree.add_command(HandoverGroup(handover_cog))
+        self.tree.add_command(HandoverConfigGroup(self))
         self.tree.add_command(TicketCategoriesGroup(self))
         self.tree.add_command(StaffGroup(self))
         self.tree.add_command(WeeklyGroup(self))
