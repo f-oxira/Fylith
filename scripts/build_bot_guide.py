@@ -37,7 +37,7 @@ for raw in (ROOT/'docs/BOT-GUIDE.md').read_text(encoding='utf-8').splitlines():
 
 def footer(canvas, doc):
     canvas.setFont('DejaVu',8);canvas.setFillColor(colors.HexColor('#617086'))
-    canvas.drawString(18*mm,12*mm,'Project guide · local source · live status unverified')
+    canvas.drawString(18*mm,12*mm,'FyLith project guide · local source · live status unverified')
     canvas.drawRightString(192*mm,12*mm,str(doc.page))
 
-SimpleDocTemplate(str(ROOT/'docs/BOT-GUIDE.pdf'),pagesize=(210*mm,297*mm),leftMargin=18*mm,rightMargin=18*mm,topMargin=18*mm,bottomMargin=19*mm,title='Discord staff management bot — project guide',author='Project documentation').build(story,onFirstPage=footer,onLaterPages=footer)
+SimpleDocTemplate(str(ROOT/'docs/BOT-GUIDE.pdf'),pagesize=(210*mm,297*mm),leftMargin=18*mm,rightMargin=18*mm,topMargin=18*mm,bottomMargin=19*mm,title='FyLith (pronounced Fy-Lith) — project guide',author='FyLith project documentation').build(story,onFirstPage=footer,onLaterPages=footer)

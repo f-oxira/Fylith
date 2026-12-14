@@ -1,4 +1,4 @@
-# Discord staff management bot — project guide
+# FyLith (pronounced Fy-Lith) — project guide
 
 > Status note: See `docs/WORK-IN-PROGRESS.md` for the latest status; it supersedes older implementation claims below.
 
