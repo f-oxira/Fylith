@@ -9,6 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from core import applications as apps
+from core.branding import EMBED_BRAND_PURPLE
 from core.config_store import load_config
 from core.database import now_epoch
 from core.interaction_errors import SafeModal, SafeView
@@ -136,7 +137,7 @@ def application_embed(application: dict, *, guild: discord.Guild | None = None):
     status = application.get('status', 'unknown')
     colors = {
         'draft': 0x95a5a6,
-        'pending': 0xf1c40f,
+        'pending': EMBED_BRAND_PURPLE,
         'information_requested': 0x3498db,
         'accepted': 0x2ecc71,
         'denied': 0xe74c3c,
