@@ -17,6 +17,7 @@ import discord
 from discord import app_commands, ui
 from discord.ext import commands
 
+from core.branding import EMBED_BRAND_PURPLE
 from core.ticket_permissions import category_ticket_overwrites, grant_ticket_access
 from core.category_refresh import snapshot as category_overwrite_snapshot, dump as dump_category_snapshot
 from core.category_refresh_privacy import private_report_map
@@ -928,7 +929,7 @@ class TicketGroup(app_commands.Group):
                     log.exception('Could not apply claim permissions')
                     return await interaction.followup.send('Could not claim: I could not update channel permissions. Check Manage Channels and Manage Roles.', ephemeral=True)
                 try:
-                    await channel.send(embed=discord.Embed(title=f"🙋 Ticket #{ticket['id']} claimed", description=f"Claimed by {user.mention}. Other staff can view but not send messages. Discord administrators bypass channel restrictions.", color=0xf1c40f))
+                    await channel.send(embed=discord.Embed(title=f"🙋 Ticket #{ticket['id']} claimed", description=f"Claimed by {user.mention}. Other staff can view but not send messages. Discord administrators bypass channel restrictions.", color=EMBED_BRAND_PURPLE))
                 except discord.HTTPException:
                     log.exception('Ticket was claimed, but the announcement could not be posted')
                 await interaction.followup.send('Ticket claimed; other staff are read-only (except Discord administrators).', ephemeral=True)

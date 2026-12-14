@@ -20,6 +20,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from core.branding import EMBED_BRAND_PURPLE
 from core.ticket_permissions import category_ticket_overwrites, grant_ticket_access
 from core.category_refresh import snapshot as category_overwrite_snapshot, dump as dump_category_snapshot
 from core.checks import is_owner_or_admin, member_has_any_role, manager_plus_roles, is_operator, is_high_staff_plus, is_manager_plus, winner_high_roles
@@ -427,7 +428,7 @@ class Giveaways(commands.Cog):
                 f"**Giveaway host:** {gw['host_name'] or gw['host_id']}\n"
                 f"**Giveaway ID:** #{gw['id']}\n"
                 f"**Winners:** {gw['winner_count']}\n"
-                + ("**Ticket claim:** Unclaimed; another authorised staff member must claim it.\n" if str(gw['host_id']) == str(winner_id) else f"**Automatically claimed by:** <@{gw['host_id']}>\n")), color=0xf1c40f)
+                + ("**Ticket claim:** Unclaimed; another authorised staff member must claim it.\n" if str(gw['host_id']) == str(winner_id) else f"**Automatically claimed by:** <@{gw['host_id']}>\n")), color=EMBED_BRAND_PURPLE)
         embed.add_field(name='🎉 How to claim your prize',value='Put your in-game name and proof of winning here (a screenshot or forward the winning message).',inline=False)
         embed.set_footer(text=f"Ticket ID: winner-{winner_id}-giveaway-{gw['id']}")
         return content, embed
@@ -580,7 +581,7 @@ class Giveaways(commands.Cog):
             try:
                 message = await channel.fetch_message(int(gw['message_id']))
                 embed = discord.Embed(title='🎁 Giveaway Rerolled' if reroll else '🎁 Giveaway Ended',
-                    description=f"**{gw['prize']}**\nWinners: {display}\nEntries are closed.", color=0xf1c40f)
+                    description=f"**{gw['prize']}**\nWinners: {display}\nEntries are closed.", color=EMBED_BRAND_PURPLE)
                 embed.add_field(name='Entries', value=str(len(json.loads(gw.get('participants') or '[]'))), inline=True)
                 embed.set_footer(text=f"Giveaway ID: #{gw['id']}")
                 await message.edit(content='This giveaway has ended.', embed=embed, view=None, allowed_mentions=discord.AllowedMentions.none())
@@ -676,7 +677,7 @@ class Giveaways(commands.Cog):
                     db.execute('UPDATE scheduled_giveaways SET giveaway_id=? WHERE id=?',(gid,row['id']))
                     db.commit()
                 except Exception: db.rollback();raise
-            embed=discord.Embed(title='🎁 Giveaway',description=f"**Prize:** {row['prize']}\n**Winners:** {row['winner_count']}\n**Ends:** <t:{ends}:R> · <t:{ends}:F>",color=0xf1c40f)
+            embed=discord.Embed(title='🎁 Giveaway',description=f"**Prize:** {row['prize']}\n**Winners:** {row['winner_count']}\n**Ends:** <t:{ends}:R> · <t:{ends}:F>",color=EMBED_BRAND_PURPLE)
             embed.add_field(name='Entries',value='0',inline=True)
             if row['requirements']: embed.add_field(name='📝 Requirements',value=row['requirements'][:1024],inline=False)
             embed.set_footer(text=f'Host: {host.display_name} · Giveaway ID: #{gid}')
@@ -861,7 +862,7 @@ class Giveaways(commands.Cog):
             )
         host = user
         if not confirmed:
-            preview = discord.Embed(title='Giveaway preview', description=f'**Prize:** {discord.utils.escape_mentions(prize)}\n**Duration:** {fmt_duration(dur)}\n**Winners:** {wc}\n**Channel:** {announcement.mention}\n**Host:** {host.mention}', color=0xf1c40f)
+            preview = discord.Embed(title='Giveaway preview', description=f'**Prize:** {discord.utils.escape_mentions(prize)}\n**Duration:** {fmt_duration(dur)}\n**Winners:** {wc}\n**Channel:** {announcement.mention}\n**Host:** {host.mention}', color=EMBED_BRAND_PURPLE)
             if delay: preview.add_field(name='Scheduled start',value=f'{fmt_duration(delay)} after confirmation',inline=False)
             if requirements:
                 preview.add_field(name='Requirements', value=requirements[:1024], inline=False)
@@ -879,7 +880,7 @@ class Giveaways(commands.Cog):
         embed = discord.Embed(
             title="🎁 Giveaway",
             description=f"**Prize:** {prize}\n**Winners:** {wc}\n**Ends:** <t:{ends_at}:R> · <t:{ends_at}:F>",
-            color=0xf1c40f,
+            color=EMBED_BRAND_PURPLE,
         )
         embed.add_field(name='Entries', value='0', inline=True)
         if requirements:
@@ -1264,7 +1265,7 @@ class GiveawayGroup(app_commands.Group):
             embed=discord.Embed(
                 title="🏁 Giveaway Ended",
                 description=f"Giveaway **#{gw['id']}** ({gw['prize']}) ended manually.",
-                color=0xf1c40f,
+                color=EMBED_BRAND_PURPLE,
             ).add_field(
                 name="🏆 Winners",
                 value="\n".join(f"• <@{w}>" for w in winners) or "No eligible winners.",
@@ -1292,7 +1293,7 @@ class GiveawayGroup(app_commands.Group):
         embed = discord.Embed(
             title=f"🎁 Giveaway #{gw['id']} — {gw['prize']}",
             description=f"Host: {gw['host_name'] or gw['host_id']}",
-            color=0xf1c40f,
+            color=EMBED_BRAND_PURPLE,
         )
         embed.add_field(name="Status", value=gw["status"], inline=True)
         embed.add_field(name="Winners", value=str(gw["winner_count"]), inline=True)
