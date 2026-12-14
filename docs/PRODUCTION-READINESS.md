@@ -32,7 +32,7 @@ This document is a gated runbook, not a claim that the current source has been d
 
    Run this on the deployment host or a secure equivalent with the release dependencies and environment configured. The temporary copy is removed after checks. This is not a substitute for a restore rehearsal: restore the backup into an isolated data directory, start a staging bot against it, verify expected guild data and health, then discard that isolated instance securely.
 5. Run the full offline suite and registration smoke tests on the exact candidate commit. The GitHub Actions `Offline tests` workflow performs the no-secret compile and test job; verify its result before deployment.
-6. Apply the release to staging, not production. Complete `docs/handover/TEST_PLAN.md`, including privacy, permissions, applicant/reviewer journeys, appeal accept/deny, role changes, restart recovery, onboarding delivery and manual reconciliation of uncertain effects. Record screenshots/IDs only in the operator's private incident records; do not commit them.
+6. Apply the release to staging, not production. Complete [`STAGING-ACCEPTANCE.md`](STAGING-ACCEPTANCE.md), including privacy, permissions, applicant/reviewer journeys, appeal accept/deny, role changes, restart recovery, onboarding delivery and manual reconciliation of uncertain effects. Record screenshots/IDs only in the operator's private incident records; do not commit them.
 7. Review every unresolved delivery/reconciliation job against actual Discord state. Never use a retry/resolve action based solely on a missing database marker.
 
 ## 3. Controlled deployment and rollback

@@ -38,7 +38,7 @@ This is an installable source release candidate for testing. It is **not a produ
    .venv/bin/python scripts/release_preflight.py --database "/absolute/path/to/the-verified-backup.sqlite3" --rehearse-migrations --require-token
    ```
 
-   The backup script reads `DATA_DIR` from the process environment or protected project `.env`; it prints the created backup path. Supply that exact path to the rehearsal command. Migrations in the preflight run only on a temporary copy. Then restore the backup into a separate isolated data directory and test startup and the acceptance plan (`docs/handover/TEST_PLAN.md`) against staging. A passing rehearsal does not establish that the operator's live Discord permissions, external side effects, or restore process are correct.
+   The backup script reads `DATA_DIR` from the process environment or protected project `.env`; it prints the created backup path. Supply that exact path to the rehearsal command. Migrations in the preflight run only on a temporary copy. Then restore the backup into a separate isolated data directory and test startup using [`docs/STAGING-ACCEPTANCE.md`](docs/STAGING-ACCEPTANCE.md) against staging. A passing rehearsal does not establish that the operator's live Discord permissions, external side effects, or restore process are correct.
 4. Only after backup/restore and staging sign-off should the operator follow `docs/PRODUCTION-READINESS.md` to plan any production upgrade. Do not upgrade production based solely on this release archive.
 
 ## Behavior notes

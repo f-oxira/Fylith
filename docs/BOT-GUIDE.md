@@ -8,7 +8,7 @@
 
 ## 1. What this project is
 
-A Python/discord.py bot combining ticket handling, giveaways, staff administration, moderation, staff onboarding, strikes, and operational tools. `bot.py` is the entry point; `cogs/` contains Discord feature modules; `core/` contains storage, schema, security checks, and recovery services; `tests/` holds the automated tests. `docs/handover/` records the requested future work and design constraints. The original handover described a cog-only archive; its 41 non-initializer cog files were compared with the full v28.28 source and matched. The complete local repository also has startup and core files.
+A Python/discord.py bot combining ticket handling, giveaways, staff administration, moderation, staff onboarding, strikes, and operational tools. `bot.py` is the entry point; `cogs/` contains Discord feature modules; `core/` contains storage, schema, security checks, and recovery services; `tests/` holds the automated tests. Current documentation lives in `docs/`: use `WORK-IN-PROGRESS.md` for source status, `PRODUCTION-READINESS.md` for the operator runbook, `STAGING-ACCEPTANCE.md` for a live test checklist, and `BOT-IDEAS.md` for proposals. Historical handoff notes were removed once the complete repository and current runbooks became authoritative.
 
 The bot requests member, message-content and reaction intents. Its runtime data lives under `DATA_DIR`, defaulting to `data/` relative to the bot source. SQLite stores guild configuration and operational records; local storage also holds runtime files. Keep that directory durable and private. Before changing versions, take a consistent backup of the whole runtime data and configuration; keep a separate copy and the previous working version. A source archive is not a database backup.
 
@@ -21,7 +21,7 @@ The bot requests member, message-content and reaction intents. Its runtime data 
 - **Configuration readiness:** the existing dashboard, read-only `/config check` and confirmation-first create-only `/config aio` remain. Comprehensive readiness contracts for every feature and a resumable cross-feature setup wizard are still outstanding.
 - **Release status:** offline tests pass, but no live Discord staging test, upgrade against the operator's current database, or deployment has been performed. See `docs/WORK-IN-PROGRESS.md` for release gates.
 
-The handover requirements describe the requested scope, not proof that each feature is live-verified. Review `docs/handover/REQUIREMENTS.md` and `TEST_PLAN.md` for acceptance criteria.
+The feature descriptions and proposals are not evidence of live verification. Use `docs/STAGING-ACCEPTANCE.md` for the operator's staging checklist and `docs/PRODUCTION-READINESS.md` for release gates.
 
 ## 3. Configuration and safe setup
 
@@ -45,7 +45,7 @@ Other staff modules cover staff directory and activity, training, leave of absen
 
 ## 6. Existing onboarding
 
-Both `/onboarding` and `/staff-onboarding` expose the existing command group. Configure the onboarding panel channel and separately verified manager-only audit channel, then configure each trigger role and notebook category; role-specific resource text (welcome, guide, rules, training, responsibilities and support) is optional and does not block enabling. Required checklist tasks are also optional; if configured, they gate completion. The default panel mode posts one personal consent panel per qualifying staff member in the configured onboarding channel; only that member or an authorized Manager+ can use its buttons. Managers can explicitly select private-thread mode with `/onboarding configure` (`shared_panel: false`). Role-update events process the affected member immediately (in addition to periodic reconciliation); first staff-role grants that arrive during an incomplete member baseline are durably queued and promoted after inventory. Use `/onboarding status` and `/onboarding readiness` to inspect baseline, delivery errors, and configuration blockers. Manager decisions are recorded with the manager as the event actor. The existing `status`, `admin`, `resolve`, `resolve-part` and `delivery` commands assist operation and recovery.
+Both `/onboarding` and `/staff-onboarding` expose the existing command group. Configure the onboarding panel channel and separately verified manager-only audit channel, then configure each trigger role and notebook category; role-specific resource text (welcome, guide, rules, training, responsibilities and support) is optional and does not block enabling. New notebook channels use `【📗】username-notebook`; set the linked guide destination with `/notebook guidechannel channel:`. Each notebook opens with the welcome embed, which links to that channel. Existing standard-name notebooks and tracked welcome messages refresh through privacy checks after the one-time migration. Required checklist tasks are also optional; if configured, they gate completion. The default panel mode posts one personal consent panel per qualifying staff member in the configured onboarding channel; only that member or an authorized Manager+ can use its buttons. Managers can explicitly select private-thread mode with `/onboarding configure` (`shared_panel: false`). Role-update events process the affected member immediately (in addition to periodic reconciliation); first staff-role grants that arrive during an incomplete member baseline are durably queued and promoted after inventory. Use `/onboarding status` and `/onboarding readiness` to inspect baseline, delivery errors, and configuration blockers. Manager decisions are recorded with the manager as the event actor. The existing `status`, `admin`, `resolve`, `resolve-part` and `delivery` commands assist operation and recovery.
 
 The channel panel is visible to members who can view that channel, so do not put private information in its text. It does not expose the member's private notebook or the manager-only audit channel. The one-time database migration changes existing private-thread defaults to shared-channel panels and re-runs a silent member baseline; it does not re-prompt existing members or remove old threads. Administrators can still opt into private threads. Private notebooks and the audit channel continue to require separate privacy verification.
 
@@ -85,19 +85,17 @@ The general recovery principle is: record intent before external side effects, i
 
 ## 11. Validation and known limits
 
-The latest local suite passed **875 tests, 11 warnings** (`.venv/bin/python -m pytest -q`). The mocked `Bot.setup_hook` test verifies registration of unique command roots, both onboarding aliases and `/applications` without contacting Discord. Additive migrations, workflow state transitions and recovery paths have offline coverage; that is not live Discord verification or an upgrade of the operator's current runtime database. `.github/workflows/offline-tests.yml` runs the no-secret compile and complete offline suite. `scripts/backup_database.py` creates a consistent private SQLite backup; `scripts/release_preflight.py --rehearse-migrations` exercises upgrades on a temporary copy without modifying its source. These checks do not replace restoring a backup or testing against the operator's current data.
+The latest local suite passed **878 tests, 11 warnings** (`.venv/bin/python -m pytest -q`). The mocked `Bot.setup_hook` test verifies registration of unique command roots, both onboarding aliases and `/applications` without contacting Discord. Additive migrations, workflow state transitions and recovery paths have offline coverage; that is not live Discord verification or an upgrade of the operator's current runtime database. `.github/workflows/offline-tests.yml` runs the no-secret compile and complete offline suite. `scripts/backup_database.py` creates a consistent private SQLite backup; `scripts/release_preflight.py --rehearse-migrations` exercises upgrades on a temporary copy without modifying its source. These checks do not replace restoring a backup or testing against the operator's current data.
 
 Still needed before a production release: staging-guild privacy/permission/UI/delivery testing; a restore rehearsal on a disposable copy of the current runtime database; the complete unified onboarding configuration experience and cross-feature readiness registry; live verification of the reported onboarding delivery issue and review of the unresolved giveaway-winner job against actual server state; then deployment and command-sync verification through the operator's process. Follow [`PRODUCTION-READINESS.md`](PRODUCTION-READINESS.md). This repository has not been deployed.
 
-## 12. Project and handover files
+## 12. Project documentation
 
-- `README.md` — source status and safety notes.
-- `V28.29-SETUP.txt` and `V28.29-RELEASE-NOTES.txt` — latest source-update setup and change notes; staging/deployment gates still apply.
-- `INSTALL-V28.29-RC1.md` and `V28.29-SETUP.txt` — current source install and configuration notes.
-- `docs/handover/REQUIREMENTS.md` and `TEST_PLAN.md` — outstanding requested behaviour and acceptance criteria.
-- `docs/handover/ARCHITECTURE_AND_INTEGRATION.md` — intended integration design and safety constraints.
-- `cogs/strikes.py`, `cogs/private_strikes.py`, `core/private_review_schema.py` — strike and appeal code in this update.
-- `cogs/staff_onboarding*.py`, `cogs/onboarding_*.py`, `core/staff_onboarding*.py` — existing onboarding and delivery.
-- `cogs/configuration.py`, `cogs/aio_update.py`, `cogs/setup_check.py` — existing configuration and readiness-related code.
+- `README.md` — repository overview and safety notes.
+- `docs/WORK-IN-PROGRESS.md` — current source status, verification results and open release gates.
+- `docs/PRODUCTION-READINESS.md` — backup, migration rehearsal, staging, deployment and rollback runbook.
+- `docs/STAGING-ACCEPTANCE.md` — operator-facing acceptance checklist for a private staging guild.
+- `docs/BOT-IDEAS.md` — proposed, not-yet-implemented feature ideas.
+- `V28.29-SETUP.txt`, `V28.29-RELEASE-NOTES.txt` and `INSTALL-V28.29-RC1.md` — version-specific setup and release notes.
 
-This guide does not describe deployment or live-server status. Keep it private and inspect any staged changes for credentials and personal data before publishing or transferring it.
+This guide does not describe deployment or live-server status. Keep it private and inspect staged changes for credentials and personal data before publishing or transferring it.
