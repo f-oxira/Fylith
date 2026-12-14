@@ -38,6 +38,15 @@ CREATE TABLE IF NOT EXISTS loa_applications (id INTEGER PRIMARY KEY AUTOINCREMEN
 
 CREATE TABLE IF NOT EXISTS ticket_status_history (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, ticket_id INTEGER NOT NULL, action TEXT NOT NULL, actor_id TEXT, occurred_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_ticket_status_history ON ticket_status_history(guild_id,ticket_id,id);
+CREATE TABLE IF NOT EXISTS ticket_handover_history (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, ticket_id INTEGER NOT NULL,
+ channel_id TEXT NOT NULL, source_category_id TEXT, target_category_id TEXT NOT NULL,
+ actor_id TEXT NOT NULL, previous_claim_id TEXT, reason TEXT NOT NULL, info TEXT NOT NULL,
+ before_overwrites TEXT, desired_overwrites TEXT, target_baseline TEXT,
+ state TEXT NOT NULL DEFAULT 'prepared', message_id TEXT, created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL, error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ticket_handover_pending ON ticket_handover_history(guild_id,state,ticket_id,id);
 CREATE TABLE IF NOT EXISTS ticket_recreate_jobs (ticket_id INTEGER PRIMARY KEY, guild_id TEXT NOT NULL, previous_channel_id TEXT NOT NULL, state TEXT NOT NULL, channel_id TEXT, marker TEXT, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ticket_restore_jobs (ticket_id INTEGER NOT NULL,guild_id TEXT NOT NULL,channel_id TEXT NOT NULL,transcript_hash TEXT NOT NULL,nonce TEXT NOT NULL,next_part INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL,pending_webhook_id TEXT,updated_at TEXT NOT NULL,PRIMARY KEY(ticket_id,channel_id));
 CREATE TABLE IF NOT EXISTS ticket_reopen_snapshots (ticket_id INTEGER PRIMARY KEY, name TEXT NOT NULL, topic TEXT, overwrites_json TEXT NOT NULL);
@@ -266,7 +275,7 @@ class Database:
             from core.staff_onboarding_schema import SCHEMA as STAFF_ONBOARDING_SCHEMA
             self._conn.executescript(STAFF_ONBOARDING_SCHEMA)
             onboarding_settings_columns={r[1] for r in self._conn.execute('PRAGMA table_info(staff_onboarding_settings)')}
-            for column,definition in (('panel_mode',"TEXT NOT NULL DEFAULT 'shared'"),('panel_title',"TEXT NOT NULL DEFAULT 'Welcome to the staff team'"),('panel_description',"TEXT NOT NULL DEFAULT 'Congratulations! Are you ready to begin staff onboarding?\n\nYes creates your private notebook and delivers your resources. No leaves onboarding declined until an administrator restarts it.'")):
+            for column,definition in (('panel_mode',"TEXT NOT NULL DEFAULT 'shared'"),('guide_channel_id','TEXT'),('panel_title',"TEXT NOT NULL DEFAULT 'Welcome to the staff team'"),('panel_description',"TEXT NOT NULL DEFAULT 'Congratulations! Are you ready to begin staff onboarding?\n\nYes creates your private notebook and delivers your resources. No leaves onboarding declined until an administrator restarts it.'")):
                 if column not in onboarding_settings_columns:self._conn.execute(f'ALTER TABLE staff_onboarding_settings ADD COLUMN {column} {definition}')
             onboarding_role_columns={r[1] for r in self._conn.execute('PRAGMA table_info(staff_onboarding_roles)')}
             if 'completion_role_ids' not in onboarding_role_columns:
@@ -291,6 +300,27 @@ class Database:
                     self._conn.execute('ROLLBACK TO SAVEPOINT onboarding_shared_panel_default_v1')
                     self._conn.execute('RELEASE SAVEPOINT onboarding_shared_panel_default_v1')
                     raise
+            if not self._conn.execute("SELECT 1 FROM schema_migrations WHERE name='onboarding_notebook_welcome_v1'").fetchone():
+                self._conn.execute('SAVEPOINT onboarding_notebook_welcome_v1')
+                try:
+                    self._conn.execute("UPDATE staff_onboarding_roles SET notebook_template='【📗】{username}-notebook' WHERE notebook_template='{emoji}-{username}-notebook'")
+                    self._conn.execute("""UPDATE staff_onboarding_members
+                        SET notebook_state=CASE WHEN notebook_id IS NOT NULL AND notebook_state='ready' THEN 'dirty' ELSE notebook_state END,
+                            resources_state=CASE WHEN resources_message_id IS NOT NULL AND resources_state IN ('sent','parts') THEN 'dirty' ELSE resources_state END,
+                            updated_at=?
+                        WHERE status NOT IN ('removed','cancelled') AND (
+                            (notebook_id IS NOT NULL AND notebook_state='ready' AND role_id IN (SELECT role_id FROM staff_onboarding_roles WHERE guild_id=staff_onboarding_members.guild_id AND notebook_template='【📗】{username}-notebook'))
+                            OR (resources_message_id IS NOT NULL AND resources_state IN ('sent','parts'))
+                        )""",(now_epoch(),))
+                    self._conn.execute("INSERT INTO schema_migrations(name,applied_at) VALUES('onboarding_notebook_welcome_v1',?)",(now_iso(),))
+                    self._conn.execute('RELEASE SAVEPOINT onboarding_notebook_welcome_v1')
+                except Exception:
+                    self._conn.execute('ROLLBACK TO SAVEPOINT onboarding_notebook_welcome_v1')
+                    self._conn.execute('RELEASE SAVEPOINT onboarding_notebook_welcome_v1')
+                    raise
+            handover_columns={r[1] for r in self._conn.execute('PRAGMA table_info(ticket_handover_history)')}
+            for column in ('before_overwrites','desired_overwrites','target_baseline'):
+                if column not in handover_columns:self._conn.execute(f'ALTER TABLE ticket_handover_history ADD COLUMN {column} TEXT')
             from core.category_refresh_schema import SCHEMA as CATEGORY_REFRESH_SCHEMA
             self._conn.executescript(CATEGORY_REFRESH_SCHEMA)
             refresh_columns={r[1] for r in self._conn.execute('PRAGMA table_info(ticket_category_refresh)')}
@@ -623,6 +653,98 @@ class Database:
                 c.execute("INSERT INTO ticket_category_refresh(ticket_id,guild_id,channel_id,category_id,baseline,updated_at) VALUES(?,?,?,?,?,?)",(tid,str(guild_id),str(channel_id),str(category_id),baseline,now_epoch()))
                 c.commit();return tid
             except Exception:c.rollback();raise
+
+    async def create_ticket_handover_event(self, guild_id, ticket_id, channel_id, target_category_id, actor_id, reason, info, *, before_overwrites, desired_overwrites, target_baseline):
+        """Persist handover intent and expected Discord snapshots before any API mutation."""
+        from core.category_refresh import dump
+        before_overwrites = dump(before_overwrites)
+        desired_overwrites = dump(desired_overwrites)
+        target_baseline = dump(target_baseline)
+        gid, cid = str(guild_id), str(channel_id)
+        async with self._lock:
+            c = self._conn
+            try:
+                c.execute('BEGIN IMMEDIATE')
+                ticket = c.execute('''SELECT status,ticket_type,category_id,is_test,reopened_manager_only,claim_by
+                    FROM tickets WHERE id=? AND guild_id=? AND channel_id=?''',
+                    (int(ticket_id), gid, cid)).fetchone()
+                if not ticket or ticket['status'] != 'open':
+                    raise ValueError('Only an open, registered ticket can be handed over.')
+                if ticket['ticket_type'] != 'general' or bool(ticket['is_test']) or bool(ticket['reopened_manager_only']):
+                    raise ValueError('Only ordinary, live support tickets can be handed over.')
+                source = ticket['category_id']
+                if source is not None and str(source) == str(target_category_id):
+                    raise ValueError('The ticket is already in that category.')
+                pending = c.execute("""SELECT id FROM ticket_handover_history
+                    WHERE guild_id=? AND ticket_id=? AND state IN ('prepared','uncertain','moved','notice_uncertain') ORDER BY id DESC LIMIT 1""",
+                    (gid, int(ticket_id))).fetchone()
+                if pending:
+                    raise ValueError(f'Handover #{pending["id"]} has an uncertain result; a manager must inspect it before another handover.')
+                stamp = now_iso()
+                handover_id = c.execute('''INSERT INTO ticket_handover_history
+                    (guild_id,ticket_id,channel_id,source_category_id,target_category_id,actor_id,previous_claim_id,reason,info,
+                     before_overwrites,desired_overwrites,target_baseline,state,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'prepared',?,?)''',
+                    (gid, int(ticket_id), cid, str(source) if source is not None else None,
+                     str(target_category_id), str(actor_id), ticket['claim_by'], str(reason), str(info),
+                     before_overwrites, desired_overwrites, target_baseline, stamp, stamp)).lastrowid
+                c.commit()
+                return handover_id
+            except Exception:
+                c.rollback()
+                raise
+
+    async def complete_ticket_handover(self, handover_id, *, category_id, category_baseline, observed_channel):
+        """Atomically update ticket ownership metadata after Discord state is verified."""
+        from core.category_refresh import dump
+        baseline = dump(category_baseline)
+        observed_channel = dump(observed_channel)
+        async with self._lock:
+            c = self._conn
+            try:
+                c.execute('BEGIN IMMEDIATE')
+                handover = c.execute('SELECT * FROM ticket_handover_history WHERE id=?', (int(handover_id),)).fetchone()
+                if not handover or handover['state'] not in ('prepared','uncertain'):
+                    raise ValueError('Handover intent is no longer awaiting move confirmation.')
+                ticket = c.execute('''SELECT status,category_id FROM tickets
+                    WHERE id=? AND guild_id=? AND channel_id=?''',
+                    (handover['ticket_id'], handover['guild_id'], handover['channel_id'])).fetchone()
+                if not ticket or (str(ticket['category_id']) if ticket['category_id'] is not None else None) != handover['source_category_id']:
+                    raise ValueError('Ticket category changed before the handover was recorded; manager review is required.')
+                c.execute('''UPDATE tickets SET category_id=?,staff_id=NULL,claim_by=NULL,claim_at=NULL,claim_reason=NULL,claim_snapshot=NULL
+                    WHERE id=? AND guild_id=?''',
+                    (str(category_id), handover['ticket_id'], handover['guild_id']))
+                registry = c.execute('SELECT * FROM ticket_category_refresh WHERE ticket_id=? AND guild_id=?',
+                                     (handover['ticket_id'], handover['guild_id'])).fetchone()
+                if registry:
+                    if registry['state'] != 'ready':
+                        raise ValueError('The managed permission registry changed during handover; manager review is required.')
+                    c.execute('''UPDATE ticket_category_refresh SET category_id=?,baseline=?,updated_at=?,last_error=NULL
+                        WHERE ticket_id=? AND guild_id=? AND state='ready' ''',
+                        (str(category_id), baseline, now_epoch(), handover['ticket_id'], handover['guild_id']))
+                    c.execute('''INSERT INTO ticket_category_refresh_audit
+                        (ticket_id,guild_id,actor_id,action,occurred_at,old_state,old_error,old_baseline,
+                         pending_baseline,pending_before,pending_after,pending_staff_id,pending_claim_before,pending_claim_after,
+                         observed_category,observed_channel)
+                        VALUES(?,?,?,'handover',?,'ready',?,?,NULL,NULL,NULL,NULL,NULL,NULL,?,?)''',
+                        (handover['ticket_id'], handover['guild_id'], handover['actor_id'], now_epoch(),
+                         registry['last_error'], registry['baseline'], str(category_id), observed_channel))
+                stamp = now_iso()
+                c.execute('INSERT INTO ticket_status_history(guild_id,ticket_id,action,actor_id,occurred_at) VALUES(?,?,?,?,?)',
+                          (handover['guild_id'], handover['ticket_id'], 'handover', handover['actor_id'], stamp))
+                c.execute("UPDATE ticket_handover_history SET state='moved',updated_at=?,error=NULL WHERE id=?", (stamp, int(handover_id)))
+                c.commit()
+            except Exception:
+                c.rollback()
+                raise
+
+    async def set_ticket_handover_state(self, handover_id, state, *, message_id=None, error=None):
+        allowed = {'failed','uncertain','notice_uncertain','complete'}
+        if state not in allowed:
+            raise ValueError('Invalid handover state.')
+        return await self.execute_changed('''UPDATE ticket_handover_history SET state=?,message_id=COALESCE(?,message_id),
+            error=?,updated_at=? WHERE id=?''',
+            (state, str(message_id) if message_id is not None else None, str(error)[:500] if error else None, now_iso(), int(handover_id)))
 
     async def close_ticket_record(self, ticket_id, guild_id, closure_started_at, params, archive_plan=None):
         row=await self.fetchone('SELECT creator_id FROM tickets WHERE id=? AND guild_id=?',(ticket_id,str(guild_id)))

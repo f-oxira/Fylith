@@ -23,13 +23,14 @@ async def render(bot,guild,role_id=None):
     e.add_field(name='Completion rewards',value=', '.join('<@&'+str(x)+'>' for x in rewards) or ('None configured' if selected else 'Select a role below.'),inline=True)
     e.add_field(name='Checklist',value=f"{int((task_counts['required'] or 0) if task_counts else 0)} required / {int((task_counts['total'] or 0) if task_counts else 0)} active tasks · optional; manage with /onboarding task-add and task-remove. Required tasks gate completion only when configured.",inline=False)
     channel_ready=bool(settings and settings['panel_channel_id'] and settings['audit_channel_id'])
-    steps=[f"{'✓' if channel_ready else 'NEXT'} Channels: /onboarding configure",f"{'✓' if roles else 'NEXT'} Trigger roles and notebook categories: /onboarding role",'OPTIONAL: add welcome, guide, rules or training content in the resource editor','PREVIEW: use /onboarding preview or the button below','VERIFY: /onboarding readiness, then /onboarding enable']
+    steps=[f"{'✓' if channel_ready else 'NEXT'} Channels: /onboarding configure",f"{'✓' if roles else 'NEXT'} Trigger roles and notebook categories: /onboarding role",'OPTIONAL: set the linked staff guide with /notebook guidechannel','OPTIONAL: add role-specific welcome, guide, rules or training text in the resource editor','PREVIEW: use /onboarding preview or the button below','VERIFY: /onboarding readiness, then /onboarding enable']
     e.add_field(name='Guided setup progress',value='\n'.join(steps)[:1024],inline=False)
     e.add_field(name='Active session records',value=session_summary[:1024],inline=False)
     if settings:
         e.add_field(name='Panel mode',value=settings['panel_mode'].title(),inline=True)
         e.add_field(name='Panel title',value=settings['panel_title'],inline=False)
         e.add_field(name='Panel channel',value=f"<#{settings['panel_channel_id']}>" if settings['panel_channel_id'] else 'Not configured',inline=True)
+        e.add_field(name='Notebook guide channel',value=f"<#{settings['guide_channel_id']}>" if settings['guide_channel_id'] else 'Not configured · use /notebook guidechannel',inline=True)
         e.add_field(name='Detection',value='Enabled' if settings['enabled'] else 'Disabled',inline=True)
     else:e.add_field(name='Setup',value='Configure channels first with /onboarding configure.',inline=False)
     e.set_footer(text='Shared panels are visible to the channel; notebooks and audit stay private.')
@@ -73,7 +74,7 @@ class SetupHelp(ui.Button):
         roles=await self.bot.db.fetchall('SELECT role_id FROM staff_onboarding_roles WHERE guild_id=? ORDER BY role_id',(str(i.guild.id),))
         steps=[f"{'DONE' if settings and settings['panel_channel_id'] and settings['audit_channel_id'] else 'NEXT'} · Configure panel and private audit channels with /onboarding configure.",
                f"{'DONE' if roles else 'NEXT'} · Add each trigger role and notebook category with /onboarding role. These are the required per-role settings.",
-               'OPTIONAL · Add role-specific welcome, guide, rules or training content in this menu; resources do not block enabling onboarding.',
+               'OPTIONAL · Set the linked staff guide with /notebook guidechannel channel: and add role-specific welcome, guide, rules or training text in this menu.',
                'OPTIONAL · Add checklist tasks with /onboarding task-add or completion roles with /onboarding completion-roles.',
                'VERIFY · Run /onboarding readiness, then /onboarding enable. Reopen this menu any time to resume from saved configuration.',
                'SAFETY · Shared panels are visible to channel viewers; notebooks and the audit channel must remain private.']

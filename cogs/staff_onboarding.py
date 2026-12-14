@@ -10,7 +10,7 @@ from discord.ext import commands
 from core.config_store import load_config
 from core.database import now_epoch
 from core.interaction_errors import SafeView
-from core.staff_onboarding import choose_staff_role, notebook_name, private_notebook_overwrites, notebook_is_private, private_thread_parent_safe, overwrite_fingerprint, resource_embed, validate_template
+from core.staff_onboarding import choose_staff_role, notebook_name, private_notebook_overwrites, notebook_is_private, private_thread_parent_safe, overwrite_fingerprint, resource_embed, notebook_welcome_embed, validate_template
 from core.onboarding_completion import mark_complete as mark_onboarding_complete, pending_intents as pending_completion_roles, set_intent_state as set_completion_role_state
 from cogs.private_strikes import is_manager, safe_review_channel
 from cogs.tickets import sensitive_manager, sensitive_manager_roles
@@ -514,7 +514,7 @@ class StaffOnboarding(commands.Cog):
         if row['status']=='pending':
             await self.ensure_panel(guild,member,row,settings);return
         if row['status'] in ('accepted','completed'):
-            await self.ensure_notebook(guild,member,row,selected)
+            await self.ensure_notebook(guild,member,row,selected,settings)
 
     async def private_thread_verified(self,guild,thread,parent,uid,marker):
         if (not guild.chunked or not isinstance(thread,discord.Thread) or not thread.is_private()
@@ -622,7 +622,7 @@ class StaffOnboarding(commands.Cog):
         if config['senior_role_id'] and not senior:raise ValueError('Configured senior role no longer exists')
         return private_notebook_overwrites(guild,member,managers,senior)
 
-    async def ensure_notebook(self,guild,member,row,config):
+    async def ensure_notebook(self,guild,member,row,config,settings):
         gid,uid=str(guild.id),str(member.id)
         if row['notebook_state']=='uncertain' or row['resources_state']=='uncertain':return
         if not guild.chunked:
@@ -672,7 +672,7 @@ class StaffOnboarding(commands.Cog):
         if not notebook_is_private(guild,channel,member,managers,senior):
             await self.update(gid,uid,notebook_state='uncertain',last_error='Cannot verify private notebook access; no resources sent');return
         row=await self.db.fetchone('SELECT * FROM staff_onboarding_members WHERE guild_id=? AND user_id=?',(gid,uid))
-        embed=resource_embed(config);embed.set_footer(text=f'Staff onboarding resources {gid}:{uid}:{config["role_id"]}')
+        embed=notebook_welcome_embed(guild.name,uid,settings['guide_channel_id']);embed.set_footer(text=f'Staff onboarding resources {gid}:{uid}:{config["role_id"]}')
         if row['resources_state']=='sent' and row['resources_message_id']:
             await self.maybe_complete(guild,uid)
             return
@@ -985,7 +985,8 @@ class StaffOnboarding(commands.Cog):
                     if not config:return 'Staff-role configuration unavailable.'
                     uncertain=await self.db.fetchone("SELECT 1 FROM staff_onboarding_resource_parts WHERE guild_id=? AND user_id=? AND state IN ('uncertain','sending','editing')",(gid,uid))
                     if uncertain:return 'A resource part is uncertain. Resolve the part first; the summary alone cannot verify delivery.'
-                    expected=resource_embed(config);expected.set_footer(text=f'Staff onboarding resources {gid}:{uid}:{config["role_id"]}')
+                    settings=await self.db.fetchone('SELECT guide_channel_id FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
+                    expected=notebook_welcome_embed(guild.name,uid,settings['guide_channel_id'] if settings else None);expected.set_footer(text=f'Staff onboarding resources {gid}:{uid}:{config["role_id"]}')
                     if not message.embeds or message.embeds[0].to_dict()!=expected.to_dict():return 'The message does not match the currently configured resources. Inspect and update it first.'
                     from core.onboarding_resources import parts_for
                     parts=parts_for(config,gid,uid)

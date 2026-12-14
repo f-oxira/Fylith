@@ -12,7 +12,7 @@ class OfflineStartup(unittest.IsolatedAsyncioTestCase):
             bot.tree.sync=AsyncMock(return_value=[]);bot.refresh_panels=AsyncMock()
             async with bot:
                 await bot.setup_hook()
-                for name in ('ticket','tickets','reopen','gw','config','staff','weekly','loa','closerequest','su','reactionrole','health','announce','private-strikes','ticket-assistance','test-tickets','ticket-refresh','winner-deadline','active-ticket-role','staff-onboarding','ping-protection','staffstatsme','mute','unmute','warn','kick','ban','purge','modcase','modconfig'):
+                for name in ('ticket','tickets','reopen','gw','config','staff','weekly','loa','closerequest','su','reactionrole','health','announce','private-strikes','ticket-assistance','test-tickets','ticket-refresh','winner-deadline','active-ticket-role','staff-onboarding','notebook','ping-protection','staffstatsme','mute','unmute','warn','kick','ban','purge','modcase','modconfig'):
                     self.assertIsNotNone(bot.tree.get_command(name),name)
                 for name in ('mute','unmute','warn','kick','ban','purge'):
                     self.assertIsNotNone(bot.get_command(name),name)
@@ -35,6 +35,9 @@ class OfflineStartup(unittest.IsolatedAsyncioTestCase):
                 reopen=bot.tree.get_command('reopen').to_dict(bot.tree)
                 ticket_cmd={x['name']:x for x in reopen['options']}['ticket']
                 self.assertIn('ticket_id',{x['name'] for x in ticket_cmd['options']})
+                notebook=bot.tree.get_command('notebook').to_dict(bot.tree)
+                guidechannel={x['name']:x for x in notebook['options']}['guidechannel']
+                self.assertEqual({x['name'] for x in guidechannel['options']},{'channel'})
                 staff=bot.tree.get_command('staff').to_dict(bot.tree)
                 lb={x['name']:x for x in staff['options']}['lb']
                 self.assertTrue({'tickets','gw','weekly','total'} <= {x['name'] for x in lb['options']})

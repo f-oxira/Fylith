@@ -40,7 +40,7 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
         self.tmp=tempfile.TemporaryDirectory();self.db=Database(str(Path(self.tmp.name)/'db'));await self.db.init()
         self.staffrole=Role(30,2,'Moderator');self.seniorrole=Role(31,3,'Senior');self.manager=Role(32,5,'Manager');self.default=Role(1)
         self.botmember=Entity(99);self.user=Entity(10,name='person');self.user.roles=[self.staffrole]
-        self.guild=SimpleNamespace(id=1,chunked=True,owner_id=500,default_role=self.default,me=self.botmember,roles=[self.default,self.staffrole,self.seniorrole,self.manager],members=[self.user,self.botmember])
+        self.guild=SimpleNamespace(id=1,name='Test Server',chunked=True,owner_id=500,default_role=self.default,me=self.botmember,roles=[self.default,self.staffrole,self.seniorrole,self.manager],members=[self.user,self.botmember])
         self.category=Category(70,self.guild);self.parent=Channel(60,self.guild)
         self.channels={60:self.parent,70:self.category}
         self.guild.get_channel=lambda n:self.channels.get(n)
@@ -74,6 +74,16 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.db.fetchone("SELECT panel_mode FROM staff_onboarding_settings WHERE guild_id='2'"))['panel_mode'],'private')
         await self.db.execute("INSERT INTO staff_onboarding_settings(guild_id,panel_channel_id,audit_channel_id) VALUES('3','60','62')")
         self.assertEqual((await self.db.fetchone("SELECT panel_mode FROM staff_onboarding_settings WHERE guild_id='3'"))['panel_mode'],'shared')
+
+    async def test_legacy_notebook_name_and_welcome_message_are_queued_for_safe_refresh(self):
+        await self.db.execute("UPDATE staff_onboarding_roles SET notebook_template='{emoji}-{username}-notebook' WHERE guild_id='1' AND role_id='30'")
+        await self.db.execute("INSERT INTO staff_onboarding_members(guild_id,user_id,role_id,status,notebook_id,notebook_state,resources_message_id,resources_state,updated_at) VALUES('1','10','30','completed','70','ready','91','sent',1)")
+        await self.db.execute("DELETE FROM schema_migrations WHERE name='onboarding_notebook_welcome_v1'")
+        await self.db.init()
+        config=await self.db.fetchone("SELECT notebook_template FROM staff_onboarding_roles WHERE guild_id='1' AND role_id='30'")
+        row=await self.record()
+        self.assertEqual(config['notebook_template'],'【📗】{username}-notebook')
+        self.assertEqual((row['notebook_state'],row['resources_state']),('dirty','dirty'))
 
     async def test_silent_baseline_then_new_staff_detected_once(self):
         await self.db.execute("UPDATE staff_onboarding_settings SET baseline_ready=0")
@@ -232,6 +242,7 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
         row=await self.record();self.assertEqual((row['status'],row['notebook_state']),('accepted','uncertain'))
 
     async def test_role_promotion_reuses_private_notebook_and_edits_resources(self):
+        await self.db.execute("UPDATE staff_onboarding_settings SET guide_channel_id='61'")
         await self.pending();await self.service.update(1,10,status='accepted')
         async def create(name,**kw):
             channel=Channel(90,self.guild,name=name,topic=kw['topic'],category_id=70,overwrites=kw['overwrites'])
@@ -248,8 +259,11 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.record())['status'],'accepted')
             async with self.service.member_lock(1,10):await self.service.process_member(self.guild,10)
         self.guild.create_text_channel.assert_awaited_once();channel.send.assert_awaited_once();message.edit.assert_awaited_once()
+        self.assertEqual(self.guild.create_text_channel.await_args.kwargs['name'],'【📗】person-notebook')
         row=await self.record();self.assertEqual((row['status'],row['role_id'],row['resources_message_id']),('completed','31','91'))
-        self.assertEqual(message.edit.await_args.kwargs['embed'].fields[1].value,'New guide')
+        welcome=message.edit.await_args.kwargs['embed']
+        self.assertEqual(welcome.title,'👋 Welcome to Test Server!')
+        self.assertIn('<#61>',welcome.description)
 
     async def test_uncertain_create_does_not_duplicate(self):
         await self.pending();await self.service.update(1,10,status='accepted')
@@ -422,7 +436,8 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
             calls=self.channels[90].send.await_args_list
             self.assertEqual(len(calls),1+len(desired))
             self.assertEqual([c.kwargs['content'] for c in calls[1:]],[desired[k] for k in sorted(desired)])
-            self.assertIn('numbered resource messages',calls[0].kwargs['embed'].fields[2].value)
+            self.assertEqual(calls[0].kwargs['embed'].title,'👋 Welcome to Test Server!')
+            self.assertIn('Hey! Welcome aboard!',calls[0].kwargs['embed'].description)
             async with self.service.member_lock(1,10):await self.service.process_member(self.guild,10)
             self.assertEqual(self.channels[90].send.await_count,len(calls))
         ledger=await self.db.fetchall('SELECT * FROM staff_onboarding_resource_parts ORDER BY part')
