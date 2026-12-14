@@ -25,7 +25,7 @@ def notebook_name(template,emoji,username,user_id,role):
     result=[]
     for char in value:
         category=unicodedata.category(char)
-        if char in ('-','_','\u200d','\ufe0f') or category[0] in ('L','N') or category=='So':result.append(char)
+        if char in ('-','_','【','】','\u200d','\ufe0f') or category[0] in ('L','N') or category=='So':result.append(char)
         elif char.isspace():result.append('-')
     result=re.sub(r'-{2,}','-', ''.join(result)).strip('-_')[:100].strip('-_')
     return result or f'notebook-{user_id}'
@@ -134,3 +134,20 @@ def resource_embed(row):
         embed.add_field(name=title,value=value,inline=False)
     embed.set_footer(text='Use /staff train to revisit these resources.')
     return embed
+
+
+def notebook_welcome_embed(server_name,user_id,guide_channel_id=None):
+    guide=(f'<#{guide_channel_id}>' if guide_channel_id else 'the staff guide channel (ask a Manager+ for its location)')
+    description=(
+        "Hey! Welcome aboard! We're glad to have you on the team.\n\n"
+        "📌 Getting Started\n"
+        f"I'd recommend checking out {guide} to familiarize yourself with our staff rules, guidelines, responsibilities, and everything you need to know.\n\n"
+        "💬 Need Help?\n"
+        "- Have a question?\n"
+        "- Need clarification about something?\n"
+        "- Facing an issue or unsure what to do?\n\n"
+        "Don't hesitate to reach out! I'm always available to guide you and help whenever needed.\n\n"
+        "-# Looking forward to working with you and seeing you grow as part of our staff team! 🤝\n\n"
+        f"|| <@{user_id}> ||"
+    )
+    return discord.Embed(title=f'👋 Welcome to {server_name}!',description=description,color=0x5865f2)

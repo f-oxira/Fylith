@@ -166,6 +166,7 @@ class Bot(commands.Bot):
         self.tree.add_command(GiveawayGroup(name="gw", description="Giveaway management", cog=giveaways_cog))
         self.tree.add_command(config_cog.ConfigGroup(config_cog))
         from cogs.staff import StaffGroup, WeeklyGroup
+        from cogs.notebook_commands import NotebookGroup
         from cogs.ticket_ping import TicketPing
         await self.add_cog(TicketPing(self))
         from cogs.ticket_categories import TicketCategoriesGroup
@@ -178,6 +179,7 @@ class Bot(commands.Bot):
         self.tree.add_command(TicketCategoriesGroup(self))
         self.tree.add_command(StaffGroup(self))
         self.tree.add_command(WeeklyGroup(self))
+        self.tree.add_command(NotebookGroup(self))
 
 
         # Register persistent panel components and global commands.

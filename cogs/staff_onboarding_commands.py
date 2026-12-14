@@ -319,8 +319,8 @@ class StaffOnboardingGroup(app_commands.Group):
         await interaction.response.send_modal(PanelStyleModal(self.bot,interaction.guild.id,row))
 
     @app_commands.command(name='role',description='Configure a staff role and private notebook layout')
-    @app_commands.describe(role='Staff role to detect',emoji='Unicode role emoji for notebook names',category='Notebook category',senior_role='Optional role allowed to view notebooks',name_template='Use {emoji}, {username}, {user_id}, {role}')
-    async def role(self,interaction:discord.Interaction,role:discord.Role,emoji:str,category:discord.CategoryChannel,senior_role:discord.Role=None,name_template:str='{emoji}-{username}-notebook'):
+    @app_commands.describe(role='Staff role to detect',category='Notebook category',emoji='Optional role emoji (the default notebook name uses 📗)',senior_role='Optional role allowed to view notebooks',name_template='Default: 【📗】{username}-notebook. Use {emoji}, {username}, {user_id}, {role}')
+    async def role(self,interaction:discord.Interaction,role:discord.Role,category:discord.CategoryChannel,emoji:str='📗',senior_role:discord.Role=None,name_template:str='【📗】{username}-notebook'):
         if not await is_manager(interaction,self.db):return await interaction.response.send_message('Only Manager+ can configure onboarding.',ephemeral=True)
         guild=interaction.guild;gid=str(guild.id)
         if role.guild.id!=guild.id or category.guild.id!=guild.id or role.id==guild.default_role.id or (senior_role and (senior_role.guild.id!=guild.id or senior_role.id==guild.default_role.id)):
@@ -380,7 +380,7 @@ class StaffOnboardingGroup(app_commands.Group):
         text=(f'Onboarding is **{state}**.\n'
             '1. Set the panel and private audit channels with `/onboarding configure`; use shared_panel:true for personal panels in a shared channel.\n'
             '2. Add each trigger role and its notebook category with `/onboarding role` — this is the required per-role configuration.\n'
-            '3. Optionally use `/onboarding menu` to add welcome, guide, rules or training content and customize the panel.\n'
+            '3. Optionally set the guide link with `/notebook guidechannel channel:` and use `/onboarding menu` to edit resources.\n'
             '4. Optionally set completion rewards or checklist tasks. Configured required tasks still gate completion; resource text is optional.\n'
             '5. Use `/onboarding readiness` to inspect permissions, then `/onboarding enable enabled:true`. Existing staff are silently baselined.\n'
             f"Channels: {'configured' if settings and settings['panel_channel_id'] and settings['audit_channel_id'] else 'not configured'} · configured trigger roles: {len(roles)}.\n"

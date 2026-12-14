@@ -57,7 +57,7 @@ class OnboardingCompletionTests(unittest.IsolatedAsyncioTestCase):
         conn=sqlite3.connect(old_path)
         conn.execute('''CREATE TABLE staff_onboarding_roles (
             guild_id TEXT NOT NULL, role_id TEXT NOT NULL, emoji TEXT NOT NULL DEFAULT '',
-            notebook_category_id TEXT NOT NULL, notebook_template TEXT NOT NULL DEFAULT '{emoji}-{username}-notebook',
+            notebook_category_id TEXT NOT NULL, notebook_template TEXT NOT NULL DEFAULT '【📗】{username}-notebook',
             senior_role_id TEXT, welcome TEXT NOT NULL DEFAULT '', guide TEXT NOT NULL DEFAULT '',
             rules TEXT NOT NULL DEFAULT '', training TEXT NOT NULL DEFAULT '', responsibilities TEXT NOT NULL DEFAULT '',
             support TEXT NOT NULL DEFAULT '', PRIMARY KEY(guild_id,role_id))''')
