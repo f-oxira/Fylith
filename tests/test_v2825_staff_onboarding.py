@@ -109,12 +109,32 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
         async with self.service.member_lock(1,10):await self.service.process_member(self.guild,10)
         row=await self.record();self.assertEqual((row['thread_state'],row['panel_state']),('ready','sent'))
         thread=self.channels[80];self.assertEqual(thread.ids,{99,10});self.assertFalse(thread.invitable)
+        panel_call=thread.send.await_args.kwargs
+        self.assertIsInstance(panel_call['embed'],discord.Embed)
+        self.assertEqual(panel_call['embed'].title,'Welcome to the staff team')
+        self.assertIsInstance(panel_call['view'],OnboardingView)
         self.assertIn('no longer active',await self.service.decide(self.guild,self.user,80,999,'yes'))
         with patch.object(self.service,'process_member',AsyncMock()):
             self.assertIn('declined',await self.service.decide(self.guild,self.user,80,81,'no'))
         self.assertEqual((await self.record())['status'],'declined')
         self.assertEqual(len(await self.db.fetchall("SELECT * FROM staff_onboarding_events WHERE kind='declined' AND delivery='pending'")),1)
         self.assertIn('no longer active',await self.service.decide(self.guild,self.user,80,81,'yes'))
+
+    async def test_private_panel_requires_embed_links_before_thread_creation(self):
+        await self.pending()
+        original=self.parent.permissions_for
+        def permissions(obj):
+            perms=original(obj)
+            if obj.id==99:perms.embed_links=False
+            return perms
+        self.parent.permissions_for=permissions
+        self.parent.create_thread=AsyncMock()
+
+        async with self.service.member_lock(1,10):
+            await self.service.process_member(self.guild,10)
+
+        self.parent.create_thread.assert_not_awaited()
+        self.assertIn('Embed Links',(await self.record())['last_error'])
 
     async def test_non_manager_manage_threads_blocks_private_panel_before_creation(self):
         await self.pending()

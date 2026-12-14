@@ -194,7 +194,7 @@ async def onboarding_readiness_report(bot,db,guild):
         elif not guild.me:blockers.append('Bot member could not be verified.')
         else:
             perms=parent.permissions_for(guild.me)
-            needed=('view_channel','send_messages','send_messages_in_threads','create_private_threads','manage_threads') if settings['panel_mode']=='private' else ('view_channel','send_messages','embed_links','read_message_history')
+            needed=('view_channel','send_messages','embed_links','send_messages_in_threads','create_private_threads','manage_threads') if settings['panel_mode']=='private' else ('view_channel','send_messages','embed_links','read_message_history')
             missing=[name for name in needed if not getattr(perms,name,False)]
             if missing:blockers.append('Panel parent missing permissions: '+', '.join(missing)+'.')
             else:checks.append(f"Panel parent and {settings['panel_mode']} mode permissions verified ({parent.name}).")
@@ -283,7 +283,7 @@ class StaffOnboardingGroup(app_commands.Group):
         old_settings=await self.db.fetchone('SELECT * FROM staff_onboarding_settings WHERE guild_id=?',(gid,))
         mode=('shared' if shared_panel else 'private') if shared_panel is not None else (old_settings['panel_mode'] if old_settings else 'shared')
         mine=panel_channel.permissions_for(guild.me) if guild.me else None
-        required=('view_channel','send_messages','embed_links','read_message_history') if mode=='shared' else ('view_channel','send_messages','send_messages_in_threads','create_private_threads','manage_threads')
+        required=('view_channel','send_messages','embed_links','read_message_history') if mode=='shared' else ('view_channel','send_messages','embed_links','send_messages_in_threads','create_private_threads','manage_threads')
         if not mine or not all(getattr(mine,p,False) for p in required):
             return await interaction.followup.send('The bot is missing required permissions for the selected panel mode: '+', '.join(required)+'.',ephemeral=True)
         service=self.bot.get_cog('StaffOnboarding')
