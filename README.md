@@ -1,99 +1,171 @@
 # Core-Bot
 
-**A privacy-conscious Discord bot for staff operations and community management.** Core-Bot brings applications, onboarding, moderation, tickets, and server administration into one self-hosted bot, with a focus on controlled access, traceable actions, and recoverable workflows.
+**A self-hosted Discord bot for staff operations, moderation, support, and community management.** Core-Bot brings the recurring work of a staff team into one configurable bot: members can open tickets, apply for staff, complete onboarding, request leave, submit suggestions, and take part in events or giveaways; managers get guarded review, configuration, and recovery tools.
 
 > [!WARNING]
-> **Release candidate — staging required.** The current source is `v28.29-rc1`. Automated tests pass, but this repository has not been live-tested in a staging guild, upgraded against the operator's current database, or deployed. Do not treat a passing test suite as production approval.
+> **Release candidate — staging required.** The current published source is `v28.29-rc1`. Automated tests pass, but this release has not been live-tested in a staging guild, upgraded against the operator's current database, or deployed. Do not treat the test suite as production approval.
 
 ## Contents
 
-- [What Core-Bot does](#what-core-bot-does)
-- [How its workflows are designed](#how-its-workflows-are-designed)
+- [At a glance](#at-a-glance)
+- [Feature catalogue](#feature-catalogue)
+- [Command map](#command-map)
+- [How workflows are designed](#how-workflows-are-designed)
 - [Getting started](#getting-started)
 - [Documentation](#documentation)
 - [Development and tests](#development-and-tests)
-- [Security and operational limits](#security-and-operational-limits)
+- [Security and release limits](#security-and-release-limits)
 
-## What Core-Bot does
+## At a glance
 
-Core-Bot is built for servers that need staff workflows alongside everyday community tools. Features are organized around the work moderators and managers do:
-
-| Area | Capabilities |
+| | |
 | --- | --- |
-| **Staff applications** | Configurable application questions, saved DM drafts, private review, information requests, decisions, archives, role assignment, and optional onboarding handoff. Submissions start **closed** and must be explicitly configured and opened. |
-| **Onboarding and notebooks** | Consent-based staff onboarding, role-specific private notebooks, guide links, checklists, progress tracking, and manager recovery tools. Notebook channels use the `【📗】username-notebook` naming convention. |
-| **Strikes and appeals** | Staff strike records, private appeal intake and review, audit history, and explicit recovery for uncertain message delivery. |
-| **Community operations** | Ticket handling, giveaways, events, suggestions, moderation, staff records, and leave-of-absence workflows. |
-| **Server configuration** | Read-only `/config check` and confirmation-first `/config aio` setup assistance. AIO is create-only: it does not silently move or re-permission existing channels. |
+| **Platform** | Discord, built with Python and `discord.py` |
+| **Runtime** | Self-hosted; one bot process per local SQLite data directory |
+| **Configuration** | Per-server settings, slash commands, menus, and permission checks |
+| **Data** | SQLite plus private runtime files under `DATA_DIR` (defaults to `data/`) |
+| **Current release** | `v28.29-rc1` — release candidate, not production-certified |
 
-See the [project guide](docs/BOT-GUIDE.md) and [current source status](docs/WORK-IN-PROGRESS.md) for implementation details and known gaps.
+Core-Bot is a broad staff-management bot rather than a single-purpose ticket or moderation bot. The feature catalogue below describes the main workflows; available commands depend on each server's configuration, the caller's role, and Discord's own permissions.
 
-## How its workflows are designed
+## Feature catalogue
 
-The bot treats privacy and external Discord actions as first-class concerns:
+### Support tickets and staff assistance
 
-- Sensitive application, appeal, and staff information belongs only in verified private destinations.
-- Privileged commands and buttons check authorization server-side.
-- Risky operations should be auditable, and an uncertain send or role change should be inspected before anyone retries it.
-- Configuration helpers prefer previews and confirmation; existing resources and server data should not be changed implicitly.
+- Configurable ticket panels and intake questions, ticket creation, assignment/claiming, and staff/member access controls.
+- Ticket actions include adding or removing members, renaming, closing, requesting closure, cancelling a pending close, and reopening with close/reopen history.
+- Transcripts and saved ticket history support continuity; manager tools can restore saved history or inspect an uncertain restore.
+- Ticket categories can be registered and used to move tickets. Optional managed category refresh is disabled until a manager explicitly configures it.
+- Private escalations let staff ask managers to review a ticket. Ticket assistance also supports winner reminders and status/reconciliation for uncertain deliveries.
+- Configurable ticket notification roles let members opt in to category-specific pings. Blacklists and test-ticket panels provide separate controls for access and safe testing.
 
-These safeguards reduce risk, but they do not make a Discord server private from its owner or administrators. See [Security and operational limits](#security-and-operational-limits) before deployment.
+### Giveaways, winner tickets, and events
+
+- Create and schedule giveaways, manage entries, edit or end an active giveaway, inspect giveaway details, and reroll completed results.
+- User/role blacklists and configured creator, end, and reroll permissions provide server-side controls.
+- Winner tooling covers deadline reminders, winner-ticket workflows, and an optional Active Ticket role. Status and manager reconciliation commands exist for uncertain messages, archives, and role changes.
+- Create and announce server events, list upcoming events, collect participants, and close an event with an optional winner announcement.
+
+### Moderation and mention controls
+
+- Moderation actions include warnings, timeouts/mutes, kicks, bans, and message cleanup, with command-specific role authorization.
+- Moderation logs, proof threads, pending-case inspection, and private case lookup support follow-up and auditability.
+- Managers configure the roles allowed to use each moderation action and the logging destination; privileges for one action do not automatically grant every other action.
+- Ping protection can manage direct-mention protection through a configured AutoMod rule. Announcement commands support plain text or embeds; mentions are opt-in per post rather than enabled globally.
+
+Discord's own permission model still applies: role hierarchy and bot permissions can block actions, and server owners/administrators can bypass ordinary channel restrictions.
+
+### Staff applications and onboarding
+
+**Applications**
+
+- Managers configure the panel, questions, review and archive destinations, reviewer/accepted roles, cooldown, instructions, and optional onboarding handoff.
+- Applicants start or resume a saved draft through the panel and answer a sequential DM form. Reviewers work in a verified private channel, can request more information, and record reasoned accept/deny decisions.
+- Accepted roles, applicant notifications, review/archive messages, and onboarding handoffs have status and recovery tools. Applications are **closed by default**; managers explicitly open or close submissions.
+
+**Onboarding and staff resources**
+
+- Staff onboarding is available through `/onboarding` and `/staff-onboarding`. Managers configure the consent panel, private audit destination, trigger roles, and private notebook categories.
+- Optional role-specific resources include welcome, guide, rules, training, responsibilities, and support content. A configured checklist can gate completion; optional completion roles can be granted after requirements are met.
+- Members can privately view their training, notebook, guide, rules, and progress resources. Managers have readiness, preview, status, and recovery tools for delivery and unresolved operations.
+- The onboarding setup is still command-led; a complete unified setup wizard and readiness inventory are not finished.
+
+### Leave, staff directory, and activity
+
+- The `/loa` workflow supports private leave applications, manager review, extensions or cancellation requests, decision/status/history views, and active leave lists.
+- Approved leave can drive configured role and nickname changes on UTC dates. Managers can end an active leave early and inspect or reconcile automation issues.
+- Staff tools provide role-aware help and private access to staff resources. Activity views track ticket and giveaway contributions, including staff-only weekly/all-time leaderboards and a member's own statistics.
+- Staff directory/listing functionality can publish role- or tier-based staff views; managers control which roles are included.
+
+### Suggestions, reaction roles, announcements, and server setup
+
+- Suggestions can be submitted to a public destination and reviewed in a Manager+ channel, with status controls and voting components.
+- Reaction-role panels map a configured emoji/reaction to a role; managers can inspect and remove mappings.
+- `/config check` is read-only and reports configuration, channel, role, permission, and feature-readiness issues. `/config aio` previews missing resources and requires confirmation before creating them; it is create-only and does not silently move or re-permission existing channels.
+- Private Manager+ health alerts can report permission changes affecting configured destinations. Category refresh, application delivery, onboarding delivery, and other features have explicit status/recovery paths where supported.
+
+### Operator controls and diagnostics
+
+Authorized bot operators have a separate audited super-user dashboard for runtime status, diagnostics, database connectivity, loaded components, logs/audit history, maintenance controls, and guarded operational actions. `/su` is intended for authorized operators only; ordinary server managers do not automatically receive operator access.
+
+## Command map
+
+These are entry points, not a complete list of subcommands. Discord may hide a command when the bot's installation/integration permissions or the user's server permissions do not allow it. Some workflow panels and buttons are used alongside commands.
+
+| Workflow | Main command groups / examples |
+| --- | --- |
+| Tickets | `/ticket`, `/tickets`, `/reopen`, `/closerequest`, `/ticket-assistance`, `/test-tickets` |
+| Giveaways and winners | `/gw`, `/winner-deadline`, `/active-ticket-role` |
+| Events and moderation | `/event`, moderation action commands, `/modconfig`, `/ping-protection`, `/announce` |
+| Staff lifecycle | `/applications`, `/onboarding`, `/staff-onboarding`, `/loa`, `/staff`, `/weekly`, `/strikes`, `/private-strikes` |
+| Configuration and health | `/config`, `/health`, `/ticket-refresh` |
+| Community participation | `/suggestions`, `/reactionrole` |
+| Operator-only | `/su` (authorized operators only) |
+
+Use Discord's slash-command picker for the current registered command schema, then consult the [project guide](docs/BOT-GUIDE.md) and each feature's readiness/status command for server-specific setup.
+
+## How workflows are designed
+
+Core-Bot favors explicit configuration and safe, inspectable side effects:
+
+- **Privacy first:** application answers, appeals, staff notebooks, and manager reviews should only go to verified private destinations.
+- **Authorization at the action:** privileged commands and interactive buttons check the caller server-side; hiding a command in Discord is not the only security check.
+- **No blind retries:** message sends, role changes, and resource creation can succeed even when a response is lost. Uncertain operations should be inspected against actual Discord state before reconciliation.
+- **Preview before change:** configuration tools report their plan and require confirmation for resource creation. Existing resources should not be changed implicitly.
+- **Durable records:** SQLite stores guild settings and workflow state; runtime files and transcripts must be protected with the same care as the database.
+
+These safeguards reduce risk but do not make a server private from its owner or administrators. Channel permission overwrites cannot constrain Discord administrators.
 
 ## Getting started
 
-Core-Bot is a self-hosted Python application. Run it in a **separate staging bot and private test guild first**; do not experiment on a production data directory.
+Core-Bot is self-hosted. Start with an isolated test environment, not the live bot or its data directory.
 
 ### Prerequisites
 
-- Python 3.11 or newer and a Linux/Unix host.
-- A Discord application with the required intents enabled and appropriate bot permissions/role hierarchy.
-- A durable, private local data directory. Run only one bot process per SQLite data directory; do not use a multi-writer/network filesystem.
+- Python 3.11 or newer on a Linux/Unix host.
+- A Discord application and a private staging guild. Enable the required Members and Message Content privileged intents.
+- Appropriate bot permissions and role hierarchy for the features you plan to test.
+- A private, durable local data directory. Run one process per SQLite directory; do not use a network or multi-writer filesystem.
 
 ### Install and configure
 
-Follow the [v28.29-rc1 installation guide](INSTALL-V28.29-RC1.md) for the complete fresh-install and upgrade-rehearsal procedure. In brief:
+Follow [Install v28.29-rc1](INSTALL-V28.29-RC1.md) for the complete fresh-install and upgrade-rehearsal instructions. The short version is:
 
-1. Create an isolated virtual environment and install `requirements.txt`.
-2. Configure the bot token and an absolute `DATA_DIR` locally; keep `.env` protected and outside version control.
-3. Start the bot in staging and inspect startup logs, command registration, restored views, and Discord permissions.
-4. Complete the [staging acceptance checklist](docs/STAGING-ACCEPTANCE.md) before considering any production release.
+1. Create a virtual environment and install `requirements.txt`.
+2. Set `DISCORD_BOT_TOKEN` and an absolute `DATA_DIR` in a protected local environment file; never commit `.env`.
+3. Start the bot in the staging guild and check startup logs, slash-command registration, persistent views, and permission errors.
+4. Configure the channels, roles, and privacy rules for the workflows you intend to test. Keep applications closed until their own readiness checks pass.
+5. Complete the [staging acceptance checklist](docs/STAGING-ACCEPTANCE.md) before planning a production upgrade.
 
-The bot starts with applications closed. Review their readiness and privacy before opening them. For backup, migration rehearsal, deployment, and rollback steps, use the [production readiness runbook](docs/PRODUCTION-READINESS.md).
+For backups, migration rehearsal, deployment, monitoring, and rollback, follow the [production readiness runbook](docs/PRODUCTION-READINESS.md). A passing migration rehearsal does not replace restoring a backup and testing it in isolation.
 
 ## Documentation
 
-| Document | Use it for |
+| Document | What it covers |
 | --- | --- |
 | [Install v28.29-rc1](INSTALL-V28.29-RC1.md) | Requirements, fresh staging setup, and safe upgrade rehearsal. |
-| [Bot project guide](docs/BOT-GUIDE.md) | Feature overview, command behavior, and implementation notes. |
-| [Work in progress](docs/WORK-IN-PROGRESS.md) | Current source status, local validation, and release blockers. |
-| [Staging acceptance](docs/STAGING-ACCEPTANCE.md) | Live guild checklist for workflows, permissions, privacy, and recovery. |
+| [Bot project guide](docs/BOT-GUIDE.md) | Detailed feature behavior, setup, permissions, and operational notes. |
+| [Work in progress](docs/WORK-IN-PROGRESS.md) | Current source status, offline validation, and release blockers. |
+| [Staging acceptance](docs/STAGING-ACCEPTANCE.md) | Live-guild checks for applications, onboarding, moderation, permissions, and recovery. |
 | [Production readiness](docs/PRODUCTION-READINESS.md) | Backups, migration rehearsal, deployment, monitoring, and rollback. |
-| [Bot ideas](docs/BOT-IDEAS.md) | Proposed future features; ideas listed there are not implemented commitments. |
+| [Bot ideas](docs/BOT-IDEAS.md) | Proposed future features, not implementation commitments. |
 | [v28.29 setup](V28.29-SETUP.txt) · [release notes](V28.29-RELEASE-NOTES.txt) | Version-specific setup steps and change summary. |
 
 ## Development and tests
-
-Create an environment and install the project dependencies:
 
 ```sh
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
-```
-
-Run the offline test suite:
-
-```sh
 python -m pytest -p no:cacheprovider -q
 ```
 
-The latest recorded local result is **878 passed, 11 warnings**. These tests cover offline behavior and mocked command registration; they cannot verify live Discord permissions, real delivery, production database safety, or deployment. The repository's GitHub Actions workflow also runs the offline checks.
+The latest recorded local result is **878 passed, 11 warnings**. Offline tests cover state transitions, permissions logic, migrations, recovery behavior, and mocked command registration. They do not contact Discord and cannot prove live permissions, message delivery, production database safety, or deployment readiness. The GitHub Actions workflow runs the offline checks on changes.
 
-## Security and operational limits
+## Security and release limits
 
-This is a private-source project, not a hosted service. Runtime data may contain sensitive staff or applicant information. Never commit or share bot tokens, `.env` files, live databases, backups, transcripts, staff records, application answers, or appeal content. Keep runtime data and backups access-controlled and separate from the source checkout.
+This is a private-source project, not a hosted service. Runtime data may contain sensitive staff and applicant information. Never commit or share bot tokens, `.env` files, live databases, backups, transcripts, staff records, application answers, or appeal content. Keep backups encrypted/access-controlled and separate from the source checkout.
 
-Before an upgrade, stop the running bot, take and verify a complete backup, rehearse migrations on a disposable copy, and test restore and behavior in staging. Do not blindly retry an ambiguous Discord action: check the actual server state and use the documented manager reconciliation path. Channel overwrites cannot restrict the server owner or Discord administrators.
+Before an upgrade, stop the bot cleanly, take and verify a complete backup (including transcripts and runtime configuration), rehearse migrations on a disposable copy, and test a restore in isolation. Deploy only after staging sign-off. Do not blindly retry an ambiguous Discord action; inspect actual server state and use the documented manager reconciliation path.
 
-The unified guided setup/readiness inventory is not complete. The previously reported onboarding delivery issue and giveaway-winner job still require investigation against actual server-side state. No production deployment or live Discord fix is claimed by this repository.
+Known release limits: no production deployment or live Discord verification is claimed; the unified guided setup/readiness inventory is incomplete; the previously reported onboarding delivery issue and giveaway-winner job still need investigation against actual server-side state. See [Work in progress](docs/WORK-IN-PROGRESS.md) and [Production readiness](docs/PRODUCTION-READINESS.md) for current gates.
