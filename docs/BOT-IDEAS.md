@@ -1,6 +1,6 @@
-# Future Bot Ideas
+# FyLith — Future Bot Ideas
 
-This is a proposal backlog, not a list of implemented features. The ideas below are intended to build on Core-Bot's staff-management, ticketing, onboarding, application and moderation workflows without exposing private staff or applicant data.
+This is a proposal backlog, not a list of implemented features. The ideas below are intended to build on FyLith's staff-management, ticketing, onboarding, application and moderation workflows without exposing private staff or applicant data.
 
 ## Design guardrails
 

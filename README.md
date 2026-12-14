@@ -1,6 +1,6 @@
-# Core-Bot
+# FyLith
 
-**A self-hosted Discord bot for staff operations, moderation, support, and community management.** Core-Bot brings the recurring work of a staff team into one configurable bot: members can open tickets, apply for staff, complete onboarding, request leave, submit suggestions, and take part in events or giveaways; managers get guarded review, configuration, and recovery tools.
+**FyLith (pronounced “Fy-Lith”) is a self-hosted Discord bot for staff operations, moderation, support, and community management. It brings the recurring work of a staff team into one configurable bot: members can open tickets, apply for staff, complete onboarding, request leave, submit suggestions, and take part in events or giveaways; managers get guarded review, configuration, and recovery tools.
 
 > [!WARNING]
 > **Release candidate — staging required.** The current published source is `v28.29-rc1`. Automated tests pass, but this release has not been live-tested in a staging guild, upgraded against the operator's current database, or deployed. Do not treat the test suite as production approval.
@@ -26,7 +26,7 @@
 | **Data** | SQLite plus private runtime files under `DATA_DIR` (defaults to `data/`) |
 | **Current release** | `v28.29-rc1` — release candidate, not production-certified |
 
-Core-Bot is a broad staff-management bot rather than a single-purpose ticket or moderation bot. The feature catalogue below describes the main workflows; available commands depend on each server's configuration, the caller's role, and Discord's own permissions.
+FyLith is a broad staff-management bot rather than a single-purpose ticket or moderation bot. The feature catalogue below describes the main workflows; available commands depend on each server's configuration, the caller's role, and Discord's own permissions.
 
 ## Feature catalogue
 
@@ -106,7 +106,7 @@ Use Discord's slash-command picker for the current registered command schema, th
 
 ## How workflows are designed
 
-Core-Bot favors explicit configuration and safe, inspectable side effects:
+FyLith favors explicit configuration and safe, inspectable side effects:
 
 - **Privacy first:** application answers, appeals, staff notebooks, and manager reviews should only go to verified private destinations.
 - **Authorization at the action:** privileged commands and interactive buttons check the caller server-side; hiding a command in Discord is not the only security check.
@@ -118,7 +118,7 @@ These safeguards reduce risk but do not make a server private from its owner or 
 
 ## Getting started
 
-Core-Bot is self-hosted. Start with an isolated test environment, not the live bot or its data directory.
+FyLith is self-hosted. Start with an isolated test environment, not the live bot or its data directory.
 
 ### Prerequisites
 
