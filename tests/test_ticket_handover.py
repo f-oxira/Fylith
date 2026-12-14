@@ -2,14 +2,14 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import discord
 
 from core.config_store import load_config
 from core.database import Database
 from core.handover import handover_embed, handover_permission_plan
-from cogs.handover import HandoverConfigGroup, HandoverGroup
+from cogs.handover import Handover, HandoverConfigGroup, HandoverGroup
 import test_v2823_privacy_staff as f
 
 
@@ -109,6 +109,23 @@ class HandoverDatabaseTests(unittest.IsolatedAsyncioTestCase):
         ticket_id = await self.make_ticket()
         with self.assertRaisesRegex(ValueError, 'already in that category'):
             await self.begin_event(ticket_id, target='30')
+
+
+class HandoverInteractionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_perform_handover_checks_sync_response_state(self):
+        response = SimpleNamespace(is_done=Mock(return_value=False), defer=AsyncMock())
+        interaction = SimpleNamespace(
+            response=response,
+            followup=SimpleNamespace(send=AsyncMock()),
+            channel_id=123,
+        )
+        bot = SimpleNamespace(get_cog=lambda _name: None)
+
+        await Handover(bot).perform_handover(interaction, 456, 'reason', 'notes')
+
+        response.is_done.assert_called_once_with()
+        response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        interaction.followup.send.assert_awaited_once()
 
 
 class HandoverHelpersTests(unittest.TestCase):
