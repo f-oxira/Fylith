@@ -541,8 +541,8 @@ class StaffOnboarding(commands.Cog):
         if not isinstance(parent,discord.TextChannel) or not guild.me:
             await self.update(gid,uid,last_error='Private onboarding parent channel or bot member unavailable');return
         mine=parent.permissions_for(guild.me);owner=parent.permissions_for(member)
-        if not (mine.view_channel and mine.send_messages and mine.send_messages_in_threads and mine.create_private_threads and mine.manage_threads and owner.view_channel and owner.read_message_history):
-            await self.update(gid,uid,last_error='Private thread permissions or staff parent-channel access missing');return
+        if not (mine.view_channel and mine.send_messages and mine.embed_links and mine.send_messages_in_threads and mine.create_private_threads and mine.manage_threads and owner.view_channel and owner.read_message_history):
+            await self.update(gid,uid,last_error='Private thread permissions missing (View Channel, Send Messages, Embed Links, Send Messages in Threads, Create Private Threads, Manage Threads) or staff parent-channel access missing');return
         cfg=await load_config(self.db,gid)
         managers=sensitive_manager_roles(guild,cfg)
         if not managers or any(not (parent.permissions_for(role).view_channel and parent.permissions_for(role).manage_threads) for role in managers):
