@@ -173,7 +173,7 @@ class Handover(commands.Cog):
             actor_id=interaction.user.id, category_id=category.id))
 
     async def perform_handover(self, interaction, category_id, reason, info):
-        if not await interaction.response.is_done():
+        if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True, thinking=True)
         tickets = self.bot.get_cog('Tickets')
         if tickets is None:

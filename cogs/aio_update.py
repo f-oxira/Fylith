@@ -6,8 +6,10 @@ Uncertain Discord creates are blocked until explicitly investigated.
 import asyncio
 import json
 import logging
+import re
 import discord
 from discord import ui
+from discord.channel import _guild_channel_factory
 from core.checks import can_manage_exact_config,manager_plus_roles
 from core.config_store import load_config
 from core.database import now_iso
@@ -47,11 +49,42 @@ def actor_can_create(interaction):
     return bool(p and (p.manage_channels or p.administrator)) or interaction.user.id==interaction.guild.owner_id
 
 
+async def _fetch_channel_snapshot(guild):
+    """Fetch supported guild channels while tolerating Discord's newer types.
+
+    discord.py 2.7.1 raises InvalidData for the whole response when Discord
+    adds a guild-channel type it does not yet recognize. AIO only operates on
+    text channels/categories, so re-fetch the raw response, construct the
+    channel objects this library knows, and reserve unknown names against
+    accidental duplicate creation.
+    """
+    try:
+        return list(await guild.fetch_channels()), set()
+    except discord.InvalidData as exc:
+        if not re.fullmatch(r'Unknown channel type \d+ for channel ID \d+\.', str(exc)):
+            raise
+
+    raw_channels = await guild._state.http.get_all_guild_channels(guild.id)
+    channels = []
+    unknown_names = set()
+    for data in raw_channels:
+        factory, _ = _guild_channel_factory(data['type'])
+        if factory is None:
+            name = data.get('name')
+            if name:
+                unknown_names.add(str(name).casefold())
+            log.warning('Skipping unsupported guild channel type %s (id %s) while preparing AIO.',
+                        data.get('type'), data.get('id'))
+            continue
+        channels.append(factory(guild=guild, state=guild._state, data=data))
+    return channels, unknown_names
+
+
 async def plan(bot,guild):
     cfg=await load_config(bot.db,str(guild.id))
     if not manager_plus_roles(guild,cfg):raise ValueError('First configure at least one valid Manager role in /config roles.')
     if not guild.me:raise ValueError('Cannot verify the bot member.')
-    channels=await guild.fetch_channels() # Full server snapshot, not only the cache.
+    channels, unknown_names = await _fetch_channel_snapshot(guild)
     by_id={str(c.id):c for c in channels}
     intents=await bot.db.fetchall('SELECT * FROM aio_channel_intents WHERE guild_id=?',(str(guild.id),))
     intents={x['config_key']:x for x in intents}
@@ -80,8 +113,8 @@ async def plan(bot,guild):
             why='configured ID exists; permissions unchanged' if state=='reuse' else 'configured ID is missing or wrong type; inspect it'
         elif key in intents:
             state='skip';why='previous create is recorded or unconfirmed; inspect and resolve it'
-        elif any(c.name.casefold()==name.casefold() and isinstance(c,cls) for c in channels):
-            state='skip';why='same-name channel exists; configure its ID manually after reviewing access'
+        elif name.casefold() in unknown_names or any(c.name.casefold()==name.casefold() and isinstance(c,cls) for c in channels):
+            state='skip';why='same-name channel exists or has an unsupported type; inspect it before configuring'
         elif parent and outcomes[parent]=='skip':
             state='skip';why='parent category needs review'
         else:state='create';why='not configured or found'
@@ -233,10 +266,10 @@ async def execute(bot,interaction,cfg,items,by_id):
         parent=available.get(item['parent']) if item['parent'] else None
         if item['parent'] and not parent:skipped.append(item['name']+': parent unavailable');continue
         # Refetch before every mutation to avoid creating an obvious duplicate.
-        try:channels=await guild.fetch_channels()
-        except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError):skipped.append(item['name']+': could not verify current channels');break
+        try:channels,unknown_names=await _fetch_channel_snapshot(guild)
+        except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError,discord.InvalidData):skipped.append(item['name']+': could not verify current channels');break
         cls=discord.CategoryChannel if item['kind']=='category' else discord.TextChannel
-        if any(c.name.casefold()==item['name'].casefold() and isinstance(c,cls) for c in channels):skipped.append(item['name']+': same-name channel now exists; review');continue
+        if item['name'].casefold() in unknown_names or any(c.name.casefold()==item['name'].casefold() and isinstance(c,cls) for c in channels):skipped.append(item['name']+': same-name channel exists or has an unsupported type; review');continue
         from types import SimpleNamespace
         try:fresh_actor=await guild.fetch_member(interaction.user.id)
         except (discord.HTTPException,discord.ClientException,asyncio.TimeoutError):skipped.append('Could not reverify the initiating member; remaining work stopped.');break
@@ -361,11 +394,13 @@ async def resolve_intent(bot,interaction,key,channel,confirm_missing):
     if not item or item['state'] not in ('creating','uncertain','conflict'):
         return 'This setup item has no unconfirmed creation.'
     if item['state']=='creating':return 'Creation may still be running. Wait for it to finish; if interrupted, restart the bot before reviewing the operation.'
-    channels=await guild.fetch_channels()
+    channels,unknown_names=await _fetch_channel_snapshot(guild)
     cls=discord.CategoryChannel if item['channel_type']=='category' else discord.TextChannel
     matches=[c for c in channels if isinstance(c,cls) and c.name.casefold()==item['channel_name'].casefold()]
+    unsupported_name_exists=item['channel_name'].casefold() in unknown_names
     if confirm_missing:
         if item['channel_id']:return 'A created channel ID is recorded. Inspect that channel; the reservation was not cleared.'
+        if unsupported_name_exists:return 'A same-name channel has an unsupported type. Inspect it before clearing this reservation.'
         if matches:return 'A same-name channel exists. Inspect it and provide the channel instead.'
         # An explicit, informed confirmation is required; a renamed channel can
         # still exist. We never delete any Discord object.

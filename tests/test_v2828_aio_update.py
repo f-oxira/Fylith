@@ -2,6 +2,8 @@ import tempfile,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock,Mock,patch
+
+import discord
 from core.database import Database
 from core.config_store import load_config,save_config
 import cogs.tickets  # load command annotations before patching Discord channel classes
@@ -72,6 +74,22 @@ class AIOUpdateTests(unittest.IsolatedAsyncioTestCase):
         inventory=self.i.followup.send.await_args_list[1].args[0]
         self.assertIn('Additional staff workflow inventory (partial)',inventory)
         self.assertIn('Applications: NOT CONFIGURED',inventory)
+
+    async def test_aio_preview_tolerates_unknown_discord_channel_types_safely(self):
+        self.guild.fetch_channels = AsyncMock(side_effect=discord.InvalidData(
+            'Unknown channel type 20 for channel ID 123.'))
+        self.guild._state = SimpleNamespace(http=SimpleNamespace(get_all_guild_channels=AsyncMock(return_value=[
+            {'id': '123', 'type': 20, 'name': 'Support Tickets'},
+        ])))
+
+        await open_update(self.bot, self.i)
+
+        preview = self.i.followup.send.await_args.args[0]
+        self.assertIn('same-name channel exists or has an unsupported type', preview)
+        self.assertIn('Support Tickets', preview)
+        self.guild.create_category.assert_not_awaited()
+        self.guild.create_text_channel.assert_not_awaited()
+        self.guild._state.http.get_all_guild_channels.assert_awaited_once_with(self.guild.id)
 
     async def test_aio_reuses_channels_already_configured_by_features(self):
         channel=Text(42,'manager-health-alerts');self.channels.append(channel)
