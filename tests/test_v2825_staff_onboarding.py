@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock,Mock,patch
+import aiohttp
 import discord
 from core.database import Database,now_epoch
 from cogs.staff_onboarding import StaffOnboarding,OnboardingView
@@ -95,6 +96,17 @@ class StaffOnboardingTests(unittest.IsolatedAsyncioTestCase):
         row=await self.db.fetchone("SELECT * FROM staff_onboarding_members WHERE user_id='11'")
         self.assertEqual(row['status'],'pending')
         self.assertEqual(len(await self.db.fetchall("SELECT * FROM staff_onboarding_events WHERE kind='welcome'")),1)
+
+    async def test_member_fetch_connection_error_is_recorded_and_retried_later(self):
+        await self.pending()
+        self.guild.fetch_member.side_effect=aiohttp.ClientError('temporary connector timeout')
+
+        async with self.service.member_lock(1,10):
+            await self.service.process_member(self.guild,10)
+
+        row=await self.record()
+        self.assertEqual(row['status'],'pending')
+        self.assertIn('temporary Discord connection error',row['last_error'])
 
     async def test_new_staff_observation_and_notice_are_atomic(self):
         await self.db.execute("CREATE TRIGGER fail_new_welcome BEFORE INSERT ON staff_onboarding_events WHEN NEW.kind='welcome' BEGIN SELECT RAISE(ABORT,'injected'); END")
