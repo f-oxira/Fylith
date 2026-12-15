@@ -4,18 +4,20 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.tickets import sensitive_manager
 from core import applications as apps
 from core.branding import EMBED_BRAND_PURPLE
+from core.checks import manager_plus_roles, member_has_any_role
 from core.config_store import load_config
 from core.database import now_epoch
 from core.interaction_errors import SafeModal, SafeView
 from core.management_checks import _without_everyone, can_read_history
-from core.checks import manager_plus_roles, member_has_any_role
-from cogs.tickets import sensitive_manager
 
 log = logging.getLogger('bot.applications')
 
@@ -1295,14 +1297,20 @@ class Applications(commands.Cog):
         try:
             # Reconcile against current Discord membership, not a stale cache.
             member = await guild.fetch_member(int(app['user_id']))
-        except Exception:
-            member = None
-        if member is None:
+        except discord.NotFound:
             await apps.set_role_apply_state(self.db, guild.id, application_id, 'member_missing', 'Member not found in server.')
             for it in intents:
                 if it['state'] in ('pending', 'failed'):
                     await apps.mark_role_intent(self.db, guild.id, application_id, it['role_id'], 'failed', 'Member not found in server.')
             return 'member not found'
+        except (discord.HTTPException, discord.ClientException, aiohttp.ClientError, asyncio.TimeoutError):
+            # A failed lookup does not prove the applicant left. Keep pending
+            # intents queued so the durable worker can retry after the outage.
+            await apps.set_role_apply_state(
+                self.db, guild.id, application_id, 'pending',
+                'Could not verify applicant membership; role assignments remain queued for retry.',
+            )
+            return 'member lookup unavailable; will retry'
         applied = 0
         failed = 0
         for it in intents:
