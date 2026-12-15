@@ -75,6 +75,16 @@ Prepare routine server announcements ahead of time while keeping a human in cont
 - **Useful additions:** recurring event reminders, cancellation controls and a private preview of mentions and embeds.
 - **Guardrails:** enforce allowed-mention limits, record approver and delivery status, and put uncertain sends into a review state rather than posting a duplicate.
 
+## Confirmed review follow-up (not yet implemented)
+
+### Application role-intent retry after member lookup failure
+
+The ongoing code review confirmed that a transient failure from `guild.fetch_member()` during accepted-application role reconciliation is currently treated as proof that the applicant left the server. In `cogs/applications.py:1295–1305`, the role intents are changed from `pending` to `failed`; the background worker at `cogs/applications.py:1415–1424` selects only `pending` intents, so the assignments no longer retry automatically. A reproduced `aiohttp.ClientError` left the application in `member_missing` with zero pending worker rows.
+
+- **Suggested correction:** distinguish `discord.NotFound` (member genuinely absent) from transient HTTP/client/connector/time-out failures. Keep intents retryable, record a diagnostic application-level error, and avoid calling the applicant absent when membership could not be verified.
+- **Acceptance checks:** a confirmed `NotFound` still follows the missing-member path; a transient lookup failure leaves role intents eligible for the worker; a subsequent successful lookup applies the configured roles exactly once; cancellation still propagates.
+- **Status:** confirmed defect, not fixed. This entry records a review follow-up; it is not an implemented feature or a claim that the wider review is complete.
+
 ## Suggested build order
 
 1. **Staff handover notes** — bounded scope and useful alongside existing tickets and cases.
