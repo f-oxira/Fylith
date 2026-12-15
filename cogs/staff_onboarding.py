@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import secrets
+import aiohttp
 import discord
 from discord import app_commands, ui
 from discord.ext import commands
@@ -502,8 +503,11 @@ class StaffOnboarding(commands.Cog):
             await self.archive_removed(guild,row,settings);return
         if row['status'] not in ('pending','accepted','completed','baseline','declined'):return
         try:member=await guild.fetch_member(int(uid))
-        except discord.HTTPException:
-            await self.update(gid,uid,last_error='Cannot fetch current staff member; will retry');return
+        except (discord.HTTPException,aiohttp.ClientError,asyncio.TimeoutError):
+            # Discord transport timeouts/connector errors are transient, not a
+            # failed onboarding state. Leave the durable work pending for the
+            # next reconciliation pass instead of bubbling an error each cycle.
+            await self.update(gid,uid,last_error='Cannot fetch current staff member due to a temporary Discord connection error; will retry');return
         configs=await self.db.fetchall('SELECT * FROM staff_onboarding_roles WHERE guild_id=?',(gid,))
         selected=choose_staff_role(member,configs)
         if not selected or selected['role_id']!=row['role_id']:
