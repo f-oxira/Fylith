@@ -67,10 +67,43 @@ Prepare routine server announcements ahead of time while keeping a human in cont
 - **Useful additions:** recurring event reminders, cancellation controls and a private preview of mentions and embeds.
 - **Guardrails:** enforce allowed-mention limits, record approver and delivery status, and put uncertain sends into a review state rather than posting a duplicate.
 
+### 8. Time-boxed staff access grants — medium / high value
+
+Grant a staff member a role or access entitlement for a defined period, with an explicit reason and expiry.
+
+- **First version:** Manager+ starts a grant with a member, eligible role, reason and UTC expiry; show active grants and let a manager revoke one early.
+- **Useful additions:** second-person approval for sensitive roles, renewal prompts, and a private audit summary of grants that expire soon.
+- **Guardrails:** deny managed roles and roles the bot cannot safely manage; remove only assignments the bot recorded as its own; treat uncertain Discord outcomes as review-required rather than retrying blindly.
+
+### 9. Post-ticket resolution feedback — small / medium value
+
+Give ticket claimants an optional, private way to say whether their issue was resolved.
+
+- **First version:** send one short-lived feedback prompt after closure, with a simple rating and optional category-specific comment; let the user dismiss it.
+- **Useful additions:** private aggregate trends by ticket category, response-rate reporting, and a manager-configured prompt cooldown.
+- **Guardrails:** never publish individual responses or rank staff publicly; restrict comment access, minimize retained data, and make clear that feedback is not an appeal or a substitute for reopening a ticket.
+
+### 10. Manager-reviewed moderation case sampling — medium / medium value
+
+Help managers periodically review a small, private sample of completed moderation cases for consistency and policy gaps.
+
+- **First version:** managers configure a low sampling rate or select cases manually; reviewers record a short private outcome such as consistent, needs follow-up, or policy unclear.
+- **Useful additions:** filter by action type, a redacted policy checklist, and reminders for cases awaiting second review.
+- **Guardrails:** do not create automatic staff scores or discipline; limit access to case content, record reviewer access, and keep review notes separate from the original case decision.
+
+### 11. Role-specific onboarding checklists — medium / medium value
+
+Turn existing onboarding resources into a clear, verifiable list of role-specific setup steps for each new staff member.
+
+- **First version:** managers configure checklist items per staff role; members can view progress, and managers can verify or reopen individual items.
+- **Useful additions:** optional due dates, links to approved training resources, and a private reminder for overdue items.
+- **Guardrails:** distinguish self-attested from manager-verified steps, avoid storing sensitive personal details in checklist notes, and never grant permissions merely because a checklist was marked complete.
+
 ## Suggested build order
 
 1. **Ticket aging targets** — measure response delays before adding any automatic actions.
-2. **Operations digest** — reuse existing status and recovery systems without duplicating their behavior.
-3. **Configuration-drift alerts** — valuable once the exact channel and permission contracts are documented.
+2. **Time-boxed access grants** — start with a narrow allowlist and explicit audit/recovery behavior.
+3. **Operations digest** — reuse existing status and recovery systems without duplicating their behavior.
+4. **Configuration-drift alerts** — valuable once the exact channel and permission contracts are documented.
 
 Before implementation, choose one idea, define its permission matrix and retention period, add a read-only design or preview, and write acceptance tests for authorization, privacy, duplicate delivery and recovery.
