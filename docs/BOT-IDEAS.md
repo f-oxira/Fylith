@@ -11,15 +11,7 @@ This is a proposal backlog, not a list of implemented features. The ideas below 
 
 ## Prioritized ideas
 
-### 1. Staff handover notes — small / high value
-
-Let staff leave concise notes for the next person taking over a ticket, event or moderation follow-up.
-
-- **First version:** `/handover add`, `/handover list`, `/handover resolve`; associate a note with a ticket or case, record its author and time, and restrict visibility to the appropriate staff roles.
-- **Useful additions:** expiry dates, reminders for unresolved notes, and a private handover summary for the next shift.
-- **Guardrails:** don't copy applicant reasons, appeal text or other sensitive content into a less-private channel. Keep an audit record when a note is edited or resolved.
-
-### 2. Ticket aging and response targets — medium / high value
+### 1. Ticket aging and response targets — medium / high value
 
 Help managers spot tickets that have waited too long without closing tickets automatically.
 
@@ -27,7 +19,7 @@ Help managers spot tickets that have waited too long without closing tickets aut
 - **Useful additions:** pause the clock while waiting on the user, show oldest tickets in `/ticket status`, and send a daily manager digest.
 - **Guardrails:** distinguish "waiting on staff" from "waiting on user"; require a staff decision before closure; rate-limit reminders.
 
-### 3. Staff availability and on-call rota — medium / high value
+### 2. Staff availability and on-call rota — medium / high value
 
 Give staff a simple way to tell the team when they are available and identify who is on call.
 
@@ -35,7 +27,7 @@ Give staff a simple way to tell the team when they are available and identify wh
 - **Useful additions:** time-zone-aware schedules, recurring shifts and coverage-gap alerts.
 - **Guardrails:** store only the minimum schedule data, make visibility configurable, and avoid treating availability as activity or performance scoring.
 
-### 4. Staff kudos and recognition — small / medium value
+### 3. Staff kudos and recognition — small / medium value
 
 Allow staff to thank each other for helpful work, with a manager-controlled place to review or publish recognition.
 
@@ -43,7 +35,7 @@ Allow staff to thank each other for helpful work, with a manager-controlled plac
 - **Useful additions:** monthly highlights or opt-in milestone cards.
 - **Guardrails:** make public display opt-in, allow managers to remove abuse, and do not use kudos counts as an automatic promotion or disciplinary signal.
 
-### 5. Private configuration-drift alerts — medium / high value
+### 4. Private configuration-drift alerts — medium / high value
 
 Alert managers when the bot can no longer verify important privacy or permission assumptions.
 
@@ -51,7 +43,7 @@ Alert managers when the bot can no longer verify important privacy or permission
 - **Useful additions:** scheduled summaries and a before/after permission diff.
 - **Guardrails:** never silently rewrite channel permissions. Require a manager to inspect and approve any repair; keep the alert channel private.
 
-### 6. Staff knowledge search and FAQ routing — medium / medium value
+### 5. Staff knowledge search and FAQ routing — medium / medium value
 
 Reduce repeated questions by making approved internal guides easier to find.
 
@@ -59,7 +51,7 @@ Reduce repeated questions by making approved internal guides easier to find.
 - **Useful additions:** a private queue for unanswered questions, duplicate suggestions, and per-role FAQ visibility.
 - **Guardrails:** return only content the requester is allowed to see. Keep the guide-channel link separate from role-specific private notebook resources.
 
-### 7. Daily manager operations digest — small / medium value
+### 6. Daily manager operations digest — small / medium value
 
 Summarize outstanding work in one private message instead of requiring managers to check every status command.
 
@@ -67,7 +59,7 @@ Summarize outstanding work in one private message instead of requiring managers 
 - **Useful additions:** per-section opt-out, a jump link to each existing recovery command, and a dry-run preview before enabling.
 - **Guardrails:** include counts and links rather than application or appeal contents. Never resolve, resend or change anything from the digest itself.
 
-### 8. Approval-based announcement scheduler — medium / medium value
+### 7. Approval-based announcement scheduler — medium / medium value
 
 Prepare routine server announcements ahead of time while keeping a human in control of publication.
 
@@ -75,21 +67,10 @@ Prepare routine server announcements ahead of time while keeping a human in cont
 - **Useful additions:** recurring event reminders, cancellation controls and a private preview of mentions and embeds.
 - **Guardrails:** enforce allowed-mention limits, record approver and delivery status, and put uncertain sends into a review state rather than posting a duplicate.
 
-## Confirmed review follow-up (not yet implemented)
-
-### Application role-intent retry after member lookup failure
-
-The ongoing code review confirmed that a transient failure from `guild.fetch_member()` during accepted-application role reconciliation is currently treated as proof that the applicant left the server. In `cogs/applications.py:1295–1305`, the role intents are changed from `pending` to `failed`; the background worker at `cogs/applications.py:1415–1424` selects only `pending` intents, so the assignments no longer retry automatically. A reproduced `aiohttp.ClientError` left the application in `member_missing` with zero pending worker rows.
-
-- **Suggested correction:** distinguish `discord.NotFound` (member genuinely absent) from transient HTTP/client/connector/time-out failures. Keep intents retryable, record a diagnostic application-level error, and avoid calling the applicant absent when membership could not be verified.
-- **Acceptance checks:** a confirmed `NotFound` still follows the missing-member path; a transient lookup failure leaves role intents eligible for the worker; a subsequent successful lookup applies the configured roles exactly once; cancellation still propagates.
-- **Status:** confirmed defect, not fixed. This entry records a review follow-up; it is not an implemented feature or a claim that the wider review is complete.
-
 ## Suggested build order
 
-1. **Staff handover notes** — bounded scope and useful alongside existing tickets and cases.
-2. **Ticket aging targets** — measure response delays before adding any automatic actions.
-3. **Operations digest** — reuse existing status and recovery systems without duplicating their behavior.
-4. **Configuration-drift alerts** — valuable once the exact channel and permission contracts are documented.
+1. **Ticket aging targets** — measure response delays before adding any automatic actions.
+2. **Operations digest** — reuse existing status and recovery systems without duplicating their behavior.
+3. **Configuration-drift alerts** — valuable once the exact channel and permission contracts are documented.
 
 Before implementation, choose one idea, define its permission matrix and retention period, add a read-only design or preview, and write acceptance tests for authorization, privacy, duplicate delivery and recovery.

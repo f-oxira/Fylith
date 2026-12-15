@@ -1,11 +1,14 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+
+import aiohttp
+import discord
 import pytest
 import pytest_asyncio
 
-from core.database import Database
-from core import applications as apps
 from cogs.applications import Applications
+from core import applications as apps
+from core.database import Database
 
 
 class Role:
@@ -75,6 +78,47 @@ async def test_definite_role_failure_needs_manager_retry_and_reconciles(db):
     assert member.add_calls == 2
     app = await apps.get_application(db, 1, aid)
     assert app['role_apply_state'] == 'applied'
+
+
+@pytest.mark.asyncio
+async def test_transient_member_lookup_keeps_role_intent_retryable(db):
+    aid = await accepted_with_role(db)
+    member = Member()
+    guild = guild_for(member)
+    guild.fetch_member.side_effect = aiohttp.ClientError('temporary Discord connector failure')
+    service = Applications(SimpleNamespace(db=db))
+
+    result = await service.apply_role_intents_for_application(guild, aid)
+
+    row = await db.fetchone('SELECT state FROM staff_app_role_intents WHERE application_id=?', (aid,))
+    app = await apps.get_application(db, 1, aid)
+    assert 'will retry' in result
+    assert row['state'] == 'pending'
+    assert app['role_apply_state'] == 'pending'
+    assert 'queued for retry' in app['role_apply_error']
+
+    guild.fetch_member.side_effect = None
+    assert '1 applied' in await service.apply_role_intents_for_application(guild, aid)
+    row = await db.fetchone('SELECT state FROM staff_app_role_intents WHERE application_id=?', (aid,))
+    assert row['state'] == 'applied'
+    assert member.add_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_member_not_found_still_fails_role_intent(db):
+    aid = await accepted_with_role(db)
+    guild = guild_for(Member())
+    guild.fetch_member.side_effect = discord.NotFound(
+        SimpleNamespace(status=404, reason='Not Found'), 'Unknown Member'
+    )
+    service = Applications(SimpleNamespace(db=db))
+
+    assert await service.apply_role_intents_for_application(guild, aid) == 'member not found'
+    row = await db.fetchone('SELECT state,error FROM staff_app_role_intents WHERE application_id=?', (aid,))
+    app = await apps.get_application(db, 1, aid)
+    assert row['state'] == 'failed'
+    assert row['error'] == 'Member not found in server.'
+    assert app['role_apply_state'] == 'member_missing'
 
 
 @pytest.mark.asyncio
