@@ -2,11 +2,12 @@ import json
 import os
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from nacl.signing import SigningKey
 
 from app import MAX_BODY, app
+from core.supabase_interactions import ReceiptClaim, ReceiptResult
 
 
 async def request(method, path, body=b'', headers=()):
@@ -61,8 +62,19 @@ class VercelInteractionTests(unittest.IsolatedAsyncioTestCase):
     async def test_status_never_claims_the_gateway_bot_is_running(self):
         status, data = await request('GET', '/')
         self.assertEqual(status, 200)
-        self.assertEqual(data['status'], 'experimental')
+        self.assertEqual(data['status'], 'migration-in-progress')
         self.assertFalse(data['bot_commands_available'])
+        self.assertEqual(data['implemented_test_commands'], ['/fylith status', '/fylith setup', '/fylith operator-check'])
+
+    async def test_preview_status_request_triggers_guarded_command_sync_when_token_exists(self):
+        with patch.dict(os.environ, {
+            'DISCORD_BOT_TOKEN': 'test-token',
+            'DISCORD_PUBLIC_KEY': self.public_key,
+        }), patch('app.register_test_application_commands', new=AsyncMock(return_value=True)) as register:
+            status, data = await request('GET', '/')
+        self.assertEqual(status, 200)
+        self.assertEqual(data['status'], 'migration-in-progress')
+        register.assert_awaited_once_with()
 
     async def test_signed_ping_and_body_tampering(self):
         body = b'{"type":1}'
@@ -94,9 +106,135 @@ class VercelInteractionTests(unittest.IsolatedAsyncioTestCase):
             status, _ = await request('POST', '/api/interactions', body)
             self.assertEqual(status, 401)
 
-    async def test_commands_components_and_modals_are_acknowledged_as_unavailable(self):
+    async def test_signed_ping_may_register_only_the_preview_command_set(self):
+        body = b'{"type":1}'
+        with patch.dict(os.environ, {'DISCORD_PUBLIC_KEY': self.public_key}), patch(
+            'app.register_test_application_commands', new_callable=AsyncMock
+        ) as register:
+            status, data = await request(
+                'POST', '/api/interactions', body, self.signed_headers(body)
+            )
+        self.assertEqual((status, data), (200, {'type': 1}))
+        register.assert_awaited_once_with()
+
+    async def test_only_the_test_status_command_is_available(self):
+        body = json.dumps({
+            'type': 2,
+            'data': {'name': 'fylith', 'options': [{'type': 1, 'name': 'status'}]},
+            'member': {'user': {'id': '123456789'}},
+        }).encode()
+        with patch.dict(os.environ, {'DISCORD_PUBLIC_KEY': self.public_key}), patch(
+            'app.claim_interaction_receipt', new=AsyncMock(return_value=ReceiptClaim(ReceiptResult.ACCEPTED))
+        ):
+            status, data = await request(
+                'POST', '/api/interactions', body, self.signed_headers(body)
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(data['type'], 4)
+        self.assertEqual(data['data']['flags'], 64)
+        self.assertIn('Supabase receipt storage responded', data['data']['content'])
+        self.assertIn('migration test command', data['data']['content'])
+
+    async def test_supabase_callback_is_relayed_only_after_claiming_storage(self):
+        callback = {'type': 4, 'data': {'content': 'FyLith initialized for this server.', 'flags': 64}}
+        body = json.dumps({
+            'type': 2,
+            'data': {'name': 'fylith', 'options': [{'type': 1, 'name': 'setup'}]},
+            'guild_id': '987654321',
+            'member': {'permissions': '32', 'user': {'id': '123456789'}},
+        }).encode()
+        with patch.dict(os.environ, {'DISCORD_PUBLIC_KEY': self.public_key}), patch(
+            'app.claim_interaction_receipt',
+            new=AsyncMock(return_value=ReceiptClaim(ReceiptResult.ACCEPTED, callback)),
+        ):
+            status, data = await request(
+                'POST', '/api/interactions', body, self.signed_headers(body)
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(data, callback)
+
+    async def test_supabase_callback_must_be_a_valid_ephemeral_message(self):
+        body = json.dumps({
+            'type': 2,
+            'data': {'name': 'fylith', 'options': [{'type': 1, 'name': 'setup'}]},
+            'guild_id': '987654321',
+        }).encode()
+        bad_callbacks = (
+            {'type': 4, 'data': {'content': 'x' * 2001, 'flags': 64}},
+            {'type': 4, 'data': {'content': 'not ephemeral', 'flags': 0}},
+            {'type': 4, 'data': {'content': 'boolean is not an integer flag', 'flags': True}},
+            {'type': 4, 'data': {'content': 'unexpected flags', 'flags': 65}},
+        )
         with patch.dict(os.environ, {'DISCORD_PUBLIC_KEY': self.public_key}):
-            for interaction_type in (2, 3, 5):
+            for bad_callback in bad_callbacks:
+                with self.subTest(callback=bad_callback), patch(
+                    'app.claim_interaction_receipt',
+                    new=AsyncMock(return_value=ReceiptClaim(ReceiptResult.ACCEPTED, bad_callback)),
+                ):
+                    status, data = await request(
+                        'POST', '/api/interactions', body, self.signed_headers(body)
+                    )
+                    self.assertEqual(status, 200)
+                    self.assertIn('could not be validated', data['data']['content'])
+
+    async def test_commands_are_not_dispatched_when_receipt_is_duplicate_or_unavailable(self):
+        body = json.dumps({
+            'type': 2,
+            'data': {'name': 'fylith', 'options': [{'type': 1, 'name': 'status'}]},
+            'member': {'user': {'id': '123456789'}},
+        }).encode()
+        with patch.dict(os.environ, {'DISCORD_PUBLIC_KEY': self.public_key}):
+            for receipt_result, expected in (
+                (ReceiptResult.DUPLICATE, 'already received'),
+                (ReceiptResult.UNAVAILABLE, 'Persistent storage is temporarily unavailable'),
+            ):
+                with self.subTest(result=receipt_result), patch(
+                    'app.claim_interaction_receipt',
+                    new=AsyncMock(return_value=ReceiptClaim(receipt_result)),
+                ), patch('app._dispatch_application_command') as dispatch:
+                    status, data = await request(
+                        'POST', '/api/interactions', body, self.signed_headers(body)
+                    )
+                    self.assertEqual(status, 200)
+                    self.assertIn(expected, data['data']['content'])
+                    dispatch.assert_not_called()
+
+    async def test_operator_check_is_ephemeral_and_fails_closed(self):
+        payload = {
+            'type': 2,
+            'data': {'name': 'fylith', 'options': [{'type': 1, 'name': 'operator-check'}]},
+            'member': {'user': {'id': '123456789'}},
+        }
+        with patch.dict(os.environ, {
+            'DISCORD_PUBLIC_KEY': self.public_key,
+            'BOT_OPERATOR_IDS': '123456789,987654321',
+        }), patch(
+            'app.claim_interaction_receipt', new=AsyncMock(return_value=ReceiptClaim(ReceiptResult.ACCEPTED))
+        ):
+            body = json.dumps(payload).encode()
+            status, data = await request(
+                'POST', '/api/interactions', body, self.signed_headers(body)
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(data['data']['flags'], 64)
+            self.assertIn('configured as a bot operator', data['data']['content'])
+
+        with patch.dict(os.environ, {
+            'DISCORD_PUBLIC_KEY': self.public_key,
+            'BOT_OPERATOR_IDS': '123456789,not-an-id',
+        }), patch(
+            'app.claim_interaction_receipt', new=AsyncMock(return_value=ReceiptClaim(ReceiptResult.ACCEPTED))
+        ):
+            body = json.dumps(payload).encode()
+            status, data = await request(
+                'POST', '/api/interactions', body, self.signed_headers(body)
+            )
+        self.assertEqual(status, 200)
+        self.assertIn('not configured', data['data']['content'])
+
+    async def test_components_and_modals_report_not_ported(self):
+        with patch.dict(os.environ, {'DISCORD_PUBLIC_KEY': self.public_key}):
+            for interaction_type in (3, 5):
                 body = json.dumps({'type': interaction_type}).encode()
                 with self.subTest(interaction_type=interaction_type):
                     status, data = await request(
@@ -105,7 +243,7 @@ class VercelInteractionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(status, 200)
                     self.assertEqual(data['type'], 4)
                     self.assertEqual(data['data']['flags'], 64)
-                    self.assertIn('does not yet support', data['data']['content'])
+                    self.assertIn('not ported', data['data']['content'])
 
     async def test_autocomplete_returns_no_claimed_features(self):
         body = b'{"type":4}'

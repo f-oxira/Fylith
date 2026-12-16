@@ -139,7 +139,7 @@ Follow [Install v28.29-rc1](INSTALL-V28.29-RC1.md) for the complete fresh-instal
 
 For backups, migration rehearsal, deployment, monitoring, and rollback, follow the [production readiness runbook](docs/PRODUCTION-READINESS.md). A passing migration rehearsal does not replace restoring a backup and testing it in isolation.
 
-**Vercel is experimental and does not host the working Gateway bot.** The root `app.py` only verifies signed Discord HTTP interactions, answers PING, and explicitly declines bot commands and controls. Keep the bot self-hosted and do not set this endpoint as the production Discord interactions URL. See [Vercel serverless status](docs/VERCEL-SERVERLESS-STATUS.md) for the limitations and safe preview setup.
+**Vercel is an incomplete serverless migration and does not host the working Gateway bot.** The root `app.py` verifies signed Discord interactions and currently supports ephemeral `/fylith status`, `/fylith setup`, and `/fylith operator-check` migration commands; components and all existing bot workflows remain unported. A valid PING may register these commands only when the configured bot token's application key matches the Preview public key. Do not set this endpoint as the production Discord interactions URL. See [Vercel serverless status](docs/VERCEL-SERVERLESS-STATUS.md) and the [Vercel + Supabase migration plan](docs/VERCEL-SUPABASE-REWRITE-PLAN.md).
 
 ## Documentation
 
