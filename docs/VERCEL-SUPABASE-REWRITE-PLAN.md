@@ -52,7 +52,7 @@ These capabilities do not automatically carry over to HTTP interactions. Prefix 
 - Supabase Edge Function `fylith-receipts` is active at version 3, with JWT gateway verification disabled because it validates Discord's Ed25519 signature itself. It accepts only fresh signed application commands and returns the minimal status/setup callback after durable processing. It stores no interaction content or user IDs.
 - The local Vercel adapter now requires a successful durable claim and relays a validated ephemeral callback from Supabase. Cross-service behavior is covered with mocked HTTP tests; a live signed request has not been exercised.
 - Latest validation: full offline suite **918 passed, 11 warnings, 24 subtests passed**; Ruff, `compileall`, and `git diff --check` passed after callback hardening. The separate esbuild syntax/bundle check for the Edge Function also passed; Edge Function source was unchanged in this slice.
-- Commit `f609b1a` is pushed to the active feature branch and has a READY Preview deployment. No bot token/operator IDs were added and no Discord endpoint was changed; production routing remains untouched.
+- Commit `4b0aae6` is pushed to the active feature branch and has a READY Preview deployment (`dpl_5FxFMC2xcZU2sySLNxEjPdJk7mQs`). No bot token/operator IDs were added and no Discord endpoint was changed; production routing remains untouched.
 
 ## Completion criteria
 
