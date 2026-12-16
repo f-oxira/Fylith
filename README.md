@@ -139,6 +139,8 @@ Follow [Install v28.29-rc1](INSTALL-V28.29-RC1.md) for the complete fresh-instal
 
 For backups, migration rehearsal, deployment, monitoring, and rollback, follow the [production readiness runbook](docs/PRODUCTION-READINESS.md). A passing migration rehearsal does not replace restoring a backup and testing it in isolation.
 
+**Vercel is experimental and does not host the working Gateway bot.** The root `app.py` only verifies signed Discord HTTP interactions, answers PING, and explicitly declines bot commands and controls. Keep the bot self-hosted and do not set this endpoint as the production Discord interactions URL. See [Vercel serverless status](docs/VERCEL-SERVERLESS-STATUS.md) for the limitations and safe preview setup.
+
 ## Documentation
 
 | Document | What it covers |
@@ -148,6 +150,7 @@ For backups, migration rehearsal, deployment, monitoring, and rollback, follow t
 | [Work in progress](docs/WORK-IN-PROGRESS.md) | Current source status, offline validation, and release blockers. |
 | [Staging acceptance](docs/STAGING-ACCEPTANCE.md) | Live-guild checks for applications, onboarding, moderation, permissions, and recovery. |
 | [Production readiness](docs/PRODUCTION-READINESS.md) | Backups, migration rehearsal, deployment, monitoring, and rollback. |
+| [Vercel serverless status](docs/VERCEL-SERVERLESS-STATUS.md) | Experimental signed-interaction scaffold and why it is not the working bot. |
 | [Bot ideas](docs/BOT-IDEAS.md) | Proposed future features, not implementation commitments. |
 | [v28.29 setup](V28.29-SETUP.txt) · [release notes](V28.29-RELEASE-NOTES.txt) | Version-specific setup steps and change summary. |
 
