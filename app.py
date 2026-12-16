@@ -163,7 +163,8 @@ async def interactions(request: Request):
                 or not isinstance(response_data, dict)
                 or not isinstance(response_data.get("content"), str)
                 or len(response_data["content"]) > 2000
-                or not isinstance(response_data.get("flags", EPHEMERAL), int)
+                or type(response_data.get("flags", EPHEMERAL)) is not int
+                or response_data.get("flags", EPHEMERAL) != EPHEMERAL
             ):
                 return _response("A command response could not be validated. Please try again.")
             return receipt.response

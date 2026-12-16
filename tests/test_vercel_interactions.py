@@ -154,21 +154,28 @@ class VercelInteractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data, callback)
 
     async def test_supabase_callback_must_be_a_valid_ephemeral_message(self):
-        bad_callback = {'type': 4, 'data': {'content': 'x' * 2001, 'flags': 64}}
         body = json.dumps({
             'type': 2,
             'data': {'name': 'fylith', 'options': [{'type': 1, 'name': 'setup'}]},
             'guild_id': '987654321',
         }).encode()
-        with patch.dict(os.environ, {'DISCORD_PUBLIC_KEY': self.public_key}), patch(
-            'app.claim_interaction_receipt',
-            new=AsyncMock(return_value=ReceiptClaim(ReceiptResult.ACCEPTED, bad_callback)),
-        ):
-            status, data = await request(
-                'POST', '/api/interactions', body, self.signed_headers(body)
-            )
-        self.assertEqual(status, 200)
-        self.assertIn('could not be validated', data['data']['content'])
+        bad_callbacks = (
+            {'type': 4, 'data': {'content': 'x' * 2001, 'flags': 64}},
+            {'type': 4, 'data': {'content': 'not ephemeral', 'flags': 0}},
+            {'type': 4, 'data': {'content': 'boolean is not an integer flag', 'flags': True}},
+            {'type': 4, 'data': {'content': 'unexpected flags', 'flags': 65}},
+        )
+        with patch.dict(os.environ, {'DISCORD_PUBLIC_KEY': self.public_key}):
+            for bad_callback in bad_callbacks:
+                with self.subTest(callback=bad_callback), patch(
+                    'app.claim_interaction_receipt',
+                    new=AsyncMock(return_value=ReceiptClaim(ReceiptResult.ACCEPTED, bad_callback)),
+                ):
+                    status, data = await request(
+                        'POST', '/api/interactions', body, self.signed_headers(body)
+                    )
+                    self.assertEqual(status, 200)
+                    self.assertIn('could not be validated', data['data']['content'])
 
     async def test_commands_are_not_dispatched_when_receipt_is_duplicate_or_unavailable(self):
         body = json.dumps({
