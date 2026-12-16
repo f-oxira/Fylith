@@ -18,6 +18,20 @@ Do not configure this incomplete endpoint as the existing production Discord app
 
 The existing Vercel project is linked to the private GitHub repository's `main` branch. Its previous production build failed with `PYTHON_ENTRYPOINT_NOT_FOUND`; the root `app.py` added here addresses that entrypoint discovery issue. The last code-changing feature-branch build `4b0aae6` is a **READY Preview** deployment at `https://fylith-9hh56xjps-foria-dev.vercel.app` (deployment `dpl_5FxFMC2xcZU2sySLNxEjPdJk7mQs`). The project has Vercel SSO protection configured for all deployments except custom domains, so Discord's servers cannot call the Preview endpoint unauthenticated. Do not put a protection-bypass secret in the interactions URL. Before live test-app acceptance, configure a public endpoint safely (for example, an approved custom domain or changing Preview protection); no protection settings or Discord URL have been changed here. Earlier PR merges started production-target deployments, both canceled before alias assignment. Check deployment target before future deploys; keep production Discord routing unchanged.
 
+## Safe setup for the separate test Discord app
+
+The Preview currently has only the test app's `DISCORD_PUBLIC_KEY`; Vercel does not yet contain a bot token or operator allowlist. Supabase database/REST health is active, the `fylith-receipts` function is active, and its two FyLith migrations are applied. No Supabase credential needs to be copied into Vercel.
+
+When ready to configure a test bot, add secrets directly in the Vercel dashboard under the `fylith` project’s **Settings → Environment Variables**. Do not send credentials in chat, add them to this repository, or set them in Production:
+
+1. Add `DISCORD_BOT_TOKEN` as a **Sensitive** variable, **Preview** only, scoped to branch `arena/c5cafdd6-core-bot`. It must be a token for the separate test app whose verification key matches the already configured Preview `DISCORD_PUBLIC_KEY`; registration deliberately refuses a mismatch.
+2. Add `BOT_OPERATOR_IDS` as a **Sensitive** variable, **Preview** only, with comma-separated decimal Discord user IDs. A malformed entry disables the entire operator allowlist.
+3. Redeploy the Preview so it receives the new environment. Visit its root status page while signed in to Vercel; `GET /` triggers the guarded test-command registration. This updates commands on the matching test application only.
+4. Before setting the test app’s Interactions Endpoint URL, make the Preview reachable by Discord: use Vercel Settings → Deployment Protection to disable protection for **Preview only**, or use an owner-approved custom domain. The current Vercel connector cannot change this SSO setting, so it must be done in the dashboard. Do not use a protection-bypass secret in the Discord URL.
+5. For staging only, set the separate test app’s URL to the current Ready Preview hostname plus `/api/interactions`, then test in a private staging guild. Never change the production app’s URL.
+
+Until Preview protection is changed or a custom domain is available, adding the token alone will not enable Discord to reach the endpoint. The handler still validates Discord signatures and fails closed; this early port is not the full Gateway bot.
+
 ## Work required before a real Vercel + Supabase migration
 
 1. Inventory and port the command/component workflows in phases; the current three commands are only a setup/storage migration slice. Do not advertise any feature that has no tested handler.
