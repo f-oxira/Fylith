@@ -14,7 +14,7 @@ This is a buildable, preview-only starting point—not a Vercel port of the bot.
 
 Do not configure this experimental endpoint as the existing production Discord application's Interactions Endpoint URL. Doing so would route real commands and components to a handler that explicitly declines them. Use a separate test Discord application and a Vercel Preview deployment for verification. `DISCORD_PUBLIC_KEY` is the test application's public key, not its bot token; set it only in Vercel Preview when testing signature verification. No Discord credentials are required for the build itself.
 
-The existing Vercel project is linked to the private GitHub repository's `main` branch. Its last recorded deployment failed with `PYTHON_ENTRYPOINT_NOT_FOUND`; the root `app.py` added here addresses that entrypoint discovery issue. The project has automatic Git deployments disabled, so a preview must be explicitly started and verified. A deployment is not proof that bot features work.
+The existing Vercel project is linked to the private GitHub repository's `main` branch. Its previous production build failed with `PYTHON_ENTRYPOINT_NOT_FOUND`; the root `app.py` added here addresses that entrypoint discovery issue. The PR produced a **READY Preview deployment** from the feature branch. After the merge, Vercel also started a **production-target** deployment; it was canceled before alias assignment so this incomplete handler would not be promoted. This confirms that a merge may start a production deployment even when project metadata appears to disable automatic Git deployments. A deployment is not proof that bot features work. Check the target before any future deploy; keep production Discord routing unchanged.
 
 ## Work required before a real Vercel migration
 
