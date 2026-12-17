@@ -1,9 +1,5 @@
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
-import nacl from "https://esm.sh/tweetnacl@1.0.3";
-
 const MAX_BODY = 1_000_000;
 const MAX_SKEW_SECONDS = 300;
-const DISCORD_API_VERSION = 10;
 
 function hexToBytes(value: string, expectedLength: number): Uint8Array | null {
   if (value.length !== expectedLength * 2 || !/^[0-9a-f]+$/i.test(value)) return null;
@@ -48,143 +44,228 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   });
 }
 
-Deno.serve(async (request: Request): Promise<Response> => {
-  if (request.method !== "POST") return jsonResponse({ error: "Method not allowed." }, 405);
+function ephemeral(content: string): Record<string, unknown> {
+  return { type: 4, data: { content, flags: 64 } };
+}
 
-  const publicKeyHex = Deno.env.get("DISCORD_PUBLIC_KEY") || "";
-  const publicKey = hexToBytes(publicKeyHex, 32);
-  if (!publicKey) return jsonResponse({ error: "Signature verification is not configured." }, 503);
+function diagnosticResponse(stage: string, code?: string): Response {
+  const detail = code ? `${stage} (${code})` : stage;
+  return jsonResponse({
+    accepted: true,
+    response: ephemeral(`Staging diagnostic: ${detail}`),
+  });
+}
 
-  const signature = hexToBytes(request.headers.get("x-signature-ed25519") || "", 64);
-  const timestamp = request.headers.get("x-signature-timestamp") || "";
-  if (!signature || !/^\d{1,12}$/.test(timestamp)) {
-    return jsonResponse({ error: "Invalid request signature." }, 401);
-  }
-  const timestampSeconds = Number(timestamp);
-  if (!Number.isSafeInteger(timestampSeconds) || Math.abs(Date.now() / 1000 - timestampSeconds) > MAX_SKEW_SECONDS) {
-    return jsonResponse({ error: "Invalid request signature." }, 401);
-  }
+function sanitizedCode(value: unknown, fallback: string): string {
+  return typeof value === "string" && /^[A-Z0-9_]{1,32}$/.test(value) ? value : fallback;
+}
 
-  const body = await readBoundedBody(request);
-  if (!body) return jsonResponse({ error: "Request too large." }, 413);
-  const timestampBytes = new TextEncoder().encode(timestamp);
-  const signedMessage = new Uint8Array(timestampBytes.length + body.length);
-  signedMessage.set(timestampBytes);
-  signedMessage.set(body, timestampBytes.length);
-  if (!nacl.sign.detached.verify(signedMessage, signature, publicKey)) {
-    return jsonResponse({ error: "Invalid request signature." }, 401);
-  }
+async function callRpc(
+  supabaseUrl: string,
+  serviceRoleKey: string,
+  functionName: string,
+  args: Record<string, string>,
+): Promise<{ ok: true; data: unknown } | { ok: false; code: string }> {
+  const response = await fetch(
+    `${supabaseUrl.replace(/\/+$/, "")}/rest/v1/rpc/${functionName}`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        apikey: serviceRoleKey,
+        authorization: `Bearer ${serviceRoleKey}`,
+        "x-application-name": "fylith-discord-v10",
+      },
+      body: JSON.stringify(args),
+    },
+  );
 
-  let payload: Record<string, unknown>;
+  let result: unknown = null;
   try {
-    const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return jsonResponse({ error: "Invalid interaction." }, 400);
-    }
-    payload = parsed as Record<string, unknown>;
+    result = await response.json();
   } catch {
-    return jsonResponse({ error: "Invalid JSON." }, 400);
+    // Keep only the HTTP status for non-JSON PostgREST/proxy responses.
   }
 
-  // The Vercel adapter only delegates actual application commands. Never
-  // persist a PING, component/modal body, or message/application content here.
-  if (payload.type !== 2) return jsonResponse({ error: "Unsupported interaction." }, 400);
-  const interactionId = payload.id;
-  if (typeof interactionId !== "string" || !/^\d{1,24}$/.test(interactionId)) {
-    return jsonResponse({ error: "Invalid interaction ID." }, 400);
+  if (!response.ok) {
+    const errorCode = result && typeof result === "object" && "code" in result
+      ? (result as Record<string, unknown>).code
+      : null;
+    return { ok: false, code: sanitizedCode(errorCode, `HTTP_${response.status}`) };
   }
+  return { ok: true, data: result };
+}
 
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!supabaseUrl || !serviceRoleKey) {
-    return jsonResponse({ error: "Storage is not configured." }, 503);
-  }
+Deno.serve(async (request: Request): Promise<Response> => {
+  let stage = "request";
+  let signatureVerified = false;
 
-  const client = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: { headers: { "x-application-name": `fylith-discord-v${DISCORD_API_VERSION}` } },
-  });
-  const { data, error } = await client.rpc("fylith_claim_interaction", {
-    p_interaction_id: interactionId,
-  });
-  if (error) {
-    // Do not log request bodies, signatures, IDs, or database response details.
-    console.error("Fylith interaction receipt storage failed.");
-    return jsonResponse({ error: "Storage is temporarily unavailable." }, 503);
-  }
-  if (data !== true) return jsonResponse({ accepted: false, duplicate: true }, 409);
+  try {
+    if (request.method !== "POST") return jsonResponse({ error: "Method not allowed." }, 405);
 
-  const command = payload.data;
-  const options = command && typeof command === "object"
-    ? (command as Record<string, unknown>).options
-    : undefined;
-  const subcommand = Array.isArray(options) && options[0] && typeof options[0] === "object"
-    ? (options[0] as Record<string, unknown>).name
-    : undefined;
-  const guildId = payload.guild_id;
-  const ephemeral = (content: string) => ({
-    type: 4,
-    data: { content, flags: 64 },
-  });
-
-  if (command && typeof command === "object" && (command as Record<string, unknown>).name === "fylith") {
-    if (typeof guildId !== "string" || !/^\d{1,24}$/.test(guildId)) {
-      return jsonResponse({
-        accepted: true,
-        response: ephemeral("Use FyLith setup commands inside a server, not in direct messages."),
-      });
+    stage = "discord_key_config";
+    const publicKeyHex = Deno.env.get("DISCORD_PUBLIC_KEY") || "";
+    const publicKey = hexToBytes(publicKeyHex, 32);
+    if (!publicKey) {
+      console.error("FYLITH_DIAG config_discord_public_key_missing_or_invalid");
+      return jsonResponse({ error: "Signature verification is not configured." }, 503);
     }
 
-    if (subcommand === "status") {
-      const { data: configured, error: statusError } = await client.rpc("fylith_guild_is_setup", {
-        p_guild_id: guildId,
-      });
-      if (statusError) {
-        console.error("FyLith guild setup status lookup failed.");
-        return jsonResponse({ error: "Storage is temporarily unavailable." }, 503);
+    stage = "request_signature";
+    const signature = hexToBytes(request.headers.get("x-signature-ed25519") || "", 64);
+    const timestamp = request.headers.get("x-signature-timestamp") || "";
+    if (!signature || !/^\d{1,12}$/.test(timestamp)) {
+      return jsonResponse({ error: "Invalid request signature." }, 401);
+    }
+    const timestampSeconds = Number(timestamp);
+    if (!Number.isSafeInteger(timestampSeconds) || Math.abs(Date.now() / 1000 - timestampSeconds) > MAX_SKEW_SECONDS) {
+      return jsonResponse({ error: "Invalid request signature." }, 401);
+    }
+
+    const body = await readBoundedBody(request);
+    if (!body) return jsonResponse({ error: "Request too large." }, 413);
+    const timestampBytes = new TextEncoder().encode(timestamp);
+    const signedMessage = new Uint8Array(timestampBytes.length + body.length);
+    signedMessage.set(timestampBytes);
+    signedMessage.set(body, timestampBytes.length);
+
+    const verifyKey = await crypto.subtle.importKey(
+      "raw",
+      publicKey,
+      { name: "Ed25519" },
+      false,
+      ["verify"],
+    );
+    const validSignature = await crypto.subtle.verify(
+      { name: "Ed25519" },
+      verifyKey,
+      signature,
+      signedMessage,
+    );
+    if (!validSignature) return jsonResponse({ error: "Invalid request signature." }, 401);
+    signatureVerified = true;
+
+    stage = "interaction_payload";
+    let payload: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return jsonResponse({ error: "Invalid interaction." }, 400);
       }
-      const content = configured === true
-        ? "FyLith has been initialized for this server. The broader feature migration is still in progress."
-        : "FyLith has not been initialized here. A server manager can run /fylith setup. The broader feature migration is still in progress.";
-      return jsonResponse({ accepted: true, response: ephemeral(content) });
+      payload = parsed as Record<string, unknown>;
+    } catch {
+      return jsonResponse({ error: "Invalid JSON." }, 400);
     }
 
-    if (subcommand === "setup") {
-      const member = payload.member && typeof payload.member === "object"
-        ? payload.member as Record<string, unknown>
-        : {};
-      const rawPermissions = member.permissions;
-      let permissions = 0n;
-      try {
-        if (typeof rawPermissions !== "string" || !/^\d{1,24}$/.test(rawPermissions)) throw new Error("invalid permissions");
-        permissions = BigInt(rawPermissions);
-      } catch {
+    // The Vercel adapter only delegates actual application commands. Never
+    // persist a PING, component/modal body, or message/application content here.
+    if (payload.type !== 2) return jsonResponse({ error: "Unsupported interaction." }, 400);
+    const interactionId = payload.id;
+    if (typeof interactionId !== "string" || !/^\d{1,24}$/.test(interactionId)) {
+      return jsonResponse({ error: "Invalid interaction ID." }, 400);
+    }
+
+    stage = "storage_config";
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!supabaseUrl || !serviceRoleKey) {
+      console.error("FYLITH_DIAG config_supabase_url_or_service_role_missing");
+      return diagnosticResponse("config_supabase_url_or_service_role_missing");
+    }
+
+    stage = "claim_rpc";
+    const claim = await callRpc(supabaseUrl, serviceRoleKey, "fylith_claim_interaction", {
+      p_interaction_id: interactionId,
+    });
+    if (!claim.ok) {
+      console.error("FYLITH_DIAG claim_rpc_failed", claim.code);
+      return diagnosticResponse("claim_rpc_failed", claim.code);
+    }
+    if (claim.data !== true) return jsonResponse({ accepted: false, duplicate: true }, 409);
+
+    const command = payload.data;
+    const options = command && typeof command === "object"
+      ? (command as Record<string, unknown>).options
+      : undefined;
+    const subcommand = Array.isArray(options) && options[0] && typeof options[0] === "object"
+      ? (options[0] as Record<string, unknown>).name
+      : undefined;
+    const guildId = payload.guild_id;
+
+    if (command && typeof command === "object" && (command as Record<string, unknown>).name === "fylith") {
+      if (typeof guildId !== "string" || !/^\d{1,24}$/.test(guildId)) {
         return jsonResponse({
           accepted: true,
-          response: ephemeral("FyLith could not verify your server permissions; ask a manager to run setup."),
+          response: ephemeral("Use FyLith setup commands inside a server, not in direct messages."),
         });
       }
-      const hasManageGuild = (permissions & 32n) !== 0n;
-      const isAdministrator = (permissions & 8n) !== 0n;
-      if (!hasManageGuild && !isAdministrator) {
+
+      if (subcommand === "status") {
+        stage = "status_rpc";
+        const status = await callRpc(supabaseUrl, serviceRoleKey, "fylith_guild_is_setup", {
+          p_guild_id: guildId,
+        });
+        if (!status.ok) {
+          console.error("FYLITH_DIAG status_rpc_failed", status.code);
+          return diagnosticResponse("status_rpc_failed", status.code);
+        }
+        if (typeof status.data !== "boolean") {
+          console.error("FYLITH_DIAG status_rpc_invalid_response");
+          return diagnosticResponse("status_rpc_invalid_response");
+        }
+        const content = status.data
+          ? "FyLith has been initialized for this server. The broader feature migration is still in progress."
+          : "FyLith has not been initialized here. A server manager can run /fylith setup. The broader feature migration is still in progress.";
+        return jsonResponse({ accepted: true, response: ephemeral(content) });
+      }
+
+      if (subcommand === "setup") {
+        stage = "setup_permissions";
+        const member = payload.member && typeof payload.member === "object"
+          ? payload.member as Record<string, unknown>
+          : {};
+        const rawPermissions = member.permissions;
+        let permissions = 0n;
+        try {
+          if (typeof rawPermissions !== "string" || !/^\d{1,24}$/.test(rawPermissions)) throw new Error("invalid permissions");
+          permissions = BigInt(rawPermissions);
+        } catch {
+          return jsonResponse({
+            accepted: true,
+            response: ephemeral("FyLith could not verify your server permissions; ask a manager to run setup."),
+          });
+        }
+        const hasManageGuild = (permissions & 32n) !== 0n;
+        const isAdministrator = (permissions & 8n) !== 0n;
+        if (!hasManageGuild && !isAdministrator) {
+          return jsonResponse({
+            accepted: true,
+            response: ephemeral("You need Manage Server or Administrator permission to initialize FyLith."),
+          });
+        }
+
+        stage = "setup_rpc";
+        const setup = await callRpc(supabaseUrl, serviceRoleKey, "fylith_setup_guild", {
+          p_guild_id: guildId,
+        });
+        if (!setup.ok) {
+          console.error("FYLITH_DIAG setup_rpc_failed", setup.code);
+          return diagnosticResponse("setup_rpc_failed", setup.code);
+        }
         return jsonResponse({
           accepted: true,
-          response: ephemeral("You need Manage Server or Administrator permission to initialize FyLith."),
+          response: ephemeral("FyLith has been initialized for this server. No channels, roles, or permissions were changed."),
         });
       }
-      const { error: setupError } = await client.rpc("fylith_setup_guild", {
-        p_guild_id: guildId,
-      });
-      if (setupError) {
-        console.error("FyLith guild setup write failed.");
-        return jsonResponse({ error: "Storage is temporarily unavailable." }, 503);
-      }
-      return jsonResponse({
-        accepted: true,
-        response: ephemeral("FyLith has been initialized for this server. No channels, roles, or permissions were changed."),
-      });
     }
-  }
 
-  return jsonResponse({ accepted: true });
+    return jsonResponse({ accepted: true });
+  } catch (error) {
+    const exceptionName = error instanceof Error && /^[A-Za-z0-9_]{1,40}$/.test(error.name)
+      ? error.name
+      : "unknown";
+    console.error("FYLITH_DIAG unexpected_failure", stage, exceptionName);
+    if (signatureVerified) return diagnosticResponse(`runtime_${stage}`, exceptionName);
+    return jsonResponse({ error: "Internal server error." }, 500);
+  }
 });
