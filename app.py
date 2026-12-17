@@ -64,8 +64,8 @@ def _dispatch_application_command(payload: dict) -> dict:
 
     if subcommand == "status":
         return _response(
-            "FyLith's Vercel interaction endpoint and Supabase receipt storage responded. "
-            "This is a migration test command; the full bot feature set is not available here yet."
+            "Pong! The FyLith interaction handler and durable receipt check responded. "
+            "Detailed database latency and function-instance uptime are reported by the Supabase status handler."
         )
     if subcommand == "operator-check":
         user_id = _interaction_user_id(payload)

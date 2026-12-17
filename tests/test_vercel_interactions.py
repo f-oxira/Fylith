@@ -158,8 +158,8 @@ class VercelInteractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data['type'], 4)
         self.assertEqual(data['data']['flags'], 64)
-        self.assertIn('Supabase receipt storage responded', data['data']['content'])
-        self.assertIn('migration test command', data['data']['content'])
+        self.assertIn('Pong!', data['data']['content'])
+        self.assertIn('durable receipt check responded', data['data']['content'])
 
     async def test_supabase_callback_is_relayed_only_after_claiming_storage(self):
         callback = {'type': 4, 'data': {'content': 'FyLith initialized for this server.', 'flags': 64}}

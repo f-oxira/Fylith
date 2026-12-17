@@ -1,5 +1,6 @@
 const MAX_BODY = 1_000_000;
 const MAX_SKEW_SECONDS = 300;
+const INSTANCE_STARTED_AT = Date.now();
 
 function hexToBytes(value: string, expectedLength: number): Uint8Array | null {
   if (value.length !== expectedLength * 2 || !/^[0-9a-f]+$/i.test(value)) return null;
@@ -48,6 +49,14 @@ function ephemeral(content: string): Record<string, unknown> {
   return { type: 4, data: { content, flags: 64 } };
 }
 
+function formatUptime(totalSeconds: number): string {
+  const days = Math.floor(totalSeconds / 86_400);
+  const hours = Math.floor((totalSeconds % 86_400) / 3_600);
+  const minutes = Math.floor((totalSeconds % 3_600) / 60);
+  const seconds = totalSeconds % 60;
+  return `${days}d ${hours}h ${minutes}m ${seconds}s`;
+}
+
 function diagnosticResponse(stage: string, code?: string): Response {
   const detail = code ? `${stage} (${code})` : stage;
   return jsonResponse({
@@ -60,6 +69,12 @@ function sanitizedCode(value: unknown, fallback: string): string {
   return typeof value === "string" && /^[A-Z0-9_]{1,32}$/.test(value) ? value : fallback;
 }
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") end -= 1;
+  return value.slice(0, end);
+}
+
 async function callRpc(
   supabaseUrl: string,
   serviceRoleKey: string,
@@ -67,7 +82,7 @@ async function callRpc(
   args: Record<string, string>,
 ): Promise<{ ok: true; data: unknown } | { ok: false; code: string }> {
   const response = await fetch(
-    `${supabaseUrl.replace(/\/+$/, "")}/rest/v1/rpc/${functionName}`,
+    `${trimTrailingSlashes(supabaseUrl)}/rest/v1/rpc/${functionName}`,
     {
       method: "POST",
       headers: {
@@ -97,6 +112,7 @@ async function callRpc(
 }
 
 Deno.serve(async (request: Request): Promise<Response> => {
+  const handlerStartedAt = performance.now();
   let stage = "request";
   let signatureVerified = false;
 
@@ -114,7 +130,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
     stage = "request_signature";
     const signature = hexToBytes(request.headers.get("x-signature-ed25519") || "", 64);
     const timestamp = request.headers.get("x-signature-timestamp") || "";
-    if (!signature || !/^\d{1,12}$/.test(timestamp)) {
+    if (!signature || !/^[0-9]{1,12}$/.test(timestamp)) {
       return jsonResponse({ error: "Invalid request signature." }, 401);
     }
     const timestampSeconds = Number(timestamp);
@@ -161,7 +177,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
     // persist a PING, component/modal body, or message/application content here.
     if (payload.type !== 2) return jsonResponse({ error: "Unsupported interaction." }, 400);
     const interactionId = payload.id;
-    if (typeof interactionId !== "string" || !/^\d{1,24}$/.test(interactionId)) {
+    if (typeof interactionId !== "string" || !/^[0-9]{1,24}$/.test(interactionId)) {
       return jsonResponse({ error: "Invalid interaction ID." }, 400);
     }
 
@@ -193,7 +209,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const guildId = payload.guild_id;
 
     if (command && typeof command === "object" && (command as Record<string, unknown>).name === "fylith") {
-      if (typeof guildId !== "string" || !/^\d{1,24}$/.test(guildId)) {
+      if (typeof guildId !== "string" || !/^[0-9]{1,24}$/.test(guildId)) {
         return jsonResponse({
           accepted: true,
           response: ephemeral("Use FyLith setup commands inside a server, not in direct messages."),
@@ -202,9 +218,11 @@ Deno.serve(async (request: Request): Promise<Response> => {
 
       if (subcommand === "status") {
         stage = "status_rpc";
+        const statusRpcStartedAt = performance.now();
         const status = await callRpc(supabaseUrl, serviceRoleKey, "fylith_guild_is_setup", {
           p_guild_id: guildId,
         });
+        const databaseLatencyMs = Math.max(0, Math.round(performance.now() - statusRpcStartedAt));
         if (!status.ok) {
           console.error("FYLITH_DIAG status_rpc_failed", status.code);
           return diagnosticResponse("status_rpc_failed", status.code);
@@ -213,9 +231,21 @@ Deno.serve(async (request: Request): Promise<Response> => {
           console.error("FYLITH_DIAG status_rpc_invalid_response");
           return diagnosticResponse("status_rpc_invalid_response");
         }
-        const content = status.data
-          ? "FyLith has been initialized for this server. The broader feature migration is still in progress."
-          : "FyLith has not been initialized here. A server manager can run /fylith setup. The broader feature migration is still in progress.";
+        const handlerLatencyMs = Math.max(0, Math.round(performance.now() - handlerStartedAt));
+        const instanceUptimeSeconds = Math.max(
+          0,
+          Math.floor((Date.now() - INSTANCE_STARTED_AT) / 1000),
+        );
+        const setupStatus = status.data ? "initialized" : "not initialized (run /fylith setup)";
+        const content = [
+          "Pong! FyLith interaction health check",
+          "Supabase: online",
+          `Server setup: ${setupStatus}`,
+          `Database status-query latency: ${databaseLatencyMs} ms`,
+          `Interaction handler time: ${handlerLatencyMs} ms`,
+          `Function-instance uptime: ${formatUptime(instanceUptimeSeconds)}`,
+          "Instance uptime is not total service uptime; serverless workers can restart at any time.",
+        ].join(String.fromCharCode(10));
         return jsonResponse({ accepted: true, response: ephemeral(content) });
       }
 
@@ -227,7 +257,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
         const rawPermissions = member.permissions;
         let permissions = 0n;
         try {
-          if (typeof rawPermissions !== "string" || !/^\d{1,24}$/.test(rawPermissions)) throw new Error("invalid permissions");
+          if (typeof rawPermissions !== "string" || !/^[0-9]{1,24}$/.test(rawPermissions)) throw new Error("invalid permissions");
           permissions = BigInt(rawPermissions);
         } catch {
           return jsonResponse({
