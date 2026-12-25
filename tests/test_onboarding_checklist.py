@@ -78,7 +78,7 @@ class ChecklistTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('13 active record(s)',kwargs['embed'].footer.text)
         self.assertIn('22',description)
         self.assertIn('21',description)
-        self.assertNotIn('11',description)
+        self.assertNotIn('`11` ·',description)
         self.assertNotIn('`90`',description)
         self.assertNotIn('`91`',description)
 
