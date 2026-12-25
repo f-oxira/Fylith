@@ -1,2 +1,0 @@
-# Preserve generated PDF assets as binary during repository diffs.
-*.pdf binary

@@ -139,7 +139,7 @@ Follow [Install v28.29-rc1](INSTALL-V28.29-RC1.md) for the complete fresh-instal
 
 For backups, migration rehearsal, deployment, monitoring, and rollback, follow the [production readiness runbook](docs/PRODUCTION-READINESS.md). A passing migration rehearsal does not replace restoring a backup and testing it in isolation.
 
-**The Vercel/Supabase app is a separate, incomplete migration and does not host this working Gateway bot.** Its entrypoint is `../vercel-supabase/app.py`; it verifies signed Discord interactions and supports only the explicitly ported migration handlers. Components and the full existing Gateway workflows remain unported. Do not set its endpoint as the production Discord Interactions URL. See the [Vercel serverless status](../vercel-supabase/docs/VERCEL-SERVERLESS-STATUS.md) and [Vercel + Supabase migration plan](../vercel-supabase/docs/VERCEL-SUPABASE-REWRITE-PLAN.md).
+The Vercel/Supabase serverless code has been removed from this repository; this project now contains only the Gateway bot. The connected Vercel and Supabase cloud projects were left untouched. Their Vercel Root Directory settings still point to `vercel-supabase`, so deployments from this repository will need an explicit settings change or the code restored before they can build.
 
 ## Documentation
 
@@ -150,7 +150,6 @@ For backups, migration rehearsal, deployment, monitoring, and rollback, follow t
 | [Work in progress](docs/WORK-IN-PROGRESS.md) | Current source status, offline validation, and release blockers. |
 | [Staging acceptance](docs/STAGING-ACCEPTANCE.md) | Live-guild checks for applications, onboarding, moderation, permissions, and recovery. |
 | [Production readiness](docs/PRODUCTION-READINESS.md) | Backups, migration rehearsal, deployment, monitoring, and rollback. |
-| [Vercel serverless status](../vercel-supabase/docs/VERCEL-SERVERLESS-STATUS.md) | Experimental signed-interaction scaffold and why it is not the working bot. |
 | [Bot ideas](docs/BOT-IDEAS.md) | Proposed future features, not implementation commitments. |
 | [v28.29 setup](V28.29-SETUP.txt) · [release notes](V28.29-RELEASE-NOTES.txt) | Version-specific setup steps and change summary. |
 
@@ -163,7 +162,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -p no:cacheprovider -q
 ```
 
-The current local Python 3.11 Gateway suite is **938 passed, 1 upstream deprecation warning, 15 subtests passed**. The separate Vercel/Supabase suite has 36 tests; combined, both suites pass **974 tests, 1 warning, 59 subtests**. The preserved CI workflow template targets Python 3.11 and 3.13, but GitHub Actions will not auto-run it while the repository root contains only the two project folders. Offline tests do not contact Discord and cannot prove live permissions, message delivery, production database safety, or deployment readiness.
+The current local Python 3.11 Gateway suite is **938 passed, 1 upstream deprecation warning, 15 subtests passed**. The preserved Gateway CI workflow template targets Python 3.11 and 3.13, but GitHub Actions will not auto-run it while the workflow is not under the repository-root `.github/workflows/` directory. Offline tests do not contact Discord and cannot prove live permissions, message delivery, production database safety, or deployment readiness.
 
 ## Security and release limits
 
