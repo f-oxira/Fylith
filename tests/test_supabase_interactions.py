@@ -47,6 +47,23 @@ class SupabaseReceiptClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(claim.result, ReceiptResult.ACCEPTED)
         self.assertEqual(claim.response, callback)
 
+    async def test_read_timeout_covers_observed_sequential_rpc_latency(self):
+        seen = {}
+
+        async def handler(request):
+            seen["timeout"] = request.extensions["timeout"]
+            return httpx.Response(200, json={"accepted": True})
+
+        claim = await claim_interaction_receipt(
+            b'{"type":2,"id":"12345"}',
+            "ab" * 64,
+            "1234567890",
+            transport=httpx.MockTransport(handler),
+        )
+        self.assertIs(claim.result, ReceiptResult.ACCEPTED)
+        self.assertEqual(seen["timeout"]["read"], 2.0)
+        self.assertEqual(seen["timeout"]["connect"], 0.75)
+
     async def test_duplicate_and_unavailable_responses_fail_safely(self):
         async def duplicate(_request):
             return httpx.Response(409, json={"duplicate": True})

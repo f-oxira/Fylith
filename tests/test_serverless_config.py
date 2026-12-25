@@ -87,6 +87,8 @@ class DiscordCommandRegistrationTests(unittest.IsolatedAsyncioTestCase):
             [option["name"] for option in requests[1][3][0]["options"]],
             ["status", "setup", "operator-check"],
         )
+        self.assertIn("latency", requests[1][3][0]["options"][0]["description"])
+        self.assertIn("uptime", requests[1][3][0]["options"][0]["description"])
         for _, _, headers, _ in requests:
             self.assertEqual(headers["Authorization"], f"Bot {self.token}")
 

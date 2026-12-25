@@ -26,9 +26,9 @@ _last_config_id = b""
 COMMANDS = [
     {
         "name": "fylith",
-        "description": "FyLith migration setup commands",
+        "description": "FyLith setup and health-check commands",
         "options": [
-            {"type": 1, "name": "status", "description": "Check server setup and interaction storage"},
+            {"type": 1, "name": "status", "description": "Ping FyLith and check latency, uptime, and server setup"},
             {"type": 1, "name": "setup", "description": "Initialize FyLith for this server"},
             {"type": 1, "name": "operator-check", "description": "Check your configured operator access"},
         ],

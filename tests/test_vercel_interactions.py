@@ -63,7 +63,9 @@ class VercelInteractionTests(unittest.IsolatedAsyncioTestCase):
         status, data = await request('GET', '/')
         self.assertEqual(status, 200)
         self.assertEqual(data['status'], 'migration-in-progress')
+        self.assertFalse(data['test_commands_registered'])
         self.assertFalse(data['bot_commands_available'])
+        self.assertFalse(data['full_bot_available'])
         self.assertEqual(data['implemented_test_commands'], ['/fylith status', '/fylith setup', '/fylith operator-check'])
 
     async def test_preview_status_request_triggers_guarded_command_sync_when_token_exists(self):
@@ -74,7 +76,21 @@ class VercelInteractionTests(unittest.IsolatedAsyncioTestCase):
             status, data = await request('GET', '/')
         self.assertEqual(status, 200)
         self.assertEqual(data['status'], 'migration-in-progress')
+        self.assertTrue(data['test_commands_registered'])
+        self.assertFalse(data['bot_commands_available'])
+        self.assertFalse(data['full_bot_available'])
         register.assert_awaited_once_with()
+
+    async def test_status_timeout_does_not_claim_commands_are_registered(self):
+        with patch.dict(os.environ, {
+            'DISCORD_BOT_TOKEN': 'test-token',
+            'DISCORD_PUBLIC_KEY': self.public_key,
+        }), patch('app.register_test_application_commands', new=AsyncMock(side_effect=TimeoutError)):
+            status, data = await request('GET', '/')
+        self.assertEqual(status, 200)
+        self.assertFalse(data['test_commands_registered'])
+        self.assertFalse(data['bot_commands_available'])
+        self.assertFalse(data['full_bot_available'])
 
     async def test_signed_ping_and_body_tampering(self):
         body = b'{"type":1}'
@@ -117,6 +133,16 @@ class VercelInteractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, data), (200, {'type': 1}))
         register.assert_awaited_once_with()
 
+    async def test_ping_returns_pong_if_guarded_registration_times_out(self):
+        body = b'{"type":1}'
+        with patch.dict(os.environ, {'DISCORD_PUBLIC_KEY': self.public_key}), patch(
+            'app.register_test_application_commands', new=AsyncMock(side_effect=TimeoutError)
+        ):
+            status, data = await request(
+                'POST', '/api/interactions', body, self.signed_headers(body)
+            )
+        self.assertEqual((status, data), (200, {'type': 1}))
+
     async def test_only_the_test_status_command_is_available(self):
         body = json.dumps({
             'type': 2,
@@ -132,8 +158,8 @@ class VercelInteractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data['type'], 4)
         self.assertEqual(data['data']['flags'], 64)
-        self.assertIn('Supabase receipt storage responded', data['data']['content'])
-        self.assertIn('migration test command', data['data']['content'])
+        self.assertIn('Pong!', data['data']['content'])
+        self.assertIn('durable receipt check responded', data['data']['content'])
 
     async def test_supabase_callback_is_relayed_only_after_claiming_storage(self):
         callback = {'type': 4, 'data': {'content': 'FyLith initialized for this server.', 'flags': 64}}

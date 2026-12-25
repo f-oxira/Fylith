@@ -45,7 +45,10 @@ async def claim_interaction_receipt(
     }
     try:
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(1.25, connect=0.75),
+            # /fylith status performs receipt-claim and guild-status RPCs in
+            # sequence; observed Supabase logs show ~1.3s combined latency.
+            # Leave headroom while staying within Discord's 3s response budget.
+            timeout=httpx.Timeout(2.0, connect=0.75),
             follow_redirects=False,
             transport=transport,
         ) as client:

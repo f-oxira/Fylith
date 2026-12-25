@@ -64,8 +64,8 @@ def _dispatch_application_command(payload: dict) -> dict:
 
     if subcommand == "status":
         return _response(
-            "FyLith's Vercel interaction endpoint and Supabase receipt storage responded. "
-            "This is a migration test command; the full bot feature set is not available here yet."
+            "Pong! The FyLith interaction handler and durable receipt check responded. "
+            "Detailed database latency and function-instance uptime are reported by the Supabase status handler."
         )
     if subcommand == "operator-check":
         user_id = _interaction_user_id(payload)
@@ -83,15 +83,24 @@ async def status():
     # A newly configured Preview is usually visited after its secrets are set.
     # Use that request to sync test commands so no client ID or manual API
     # command is needed. This is guarded by the token/public-key match above.
+    commands_registered = False
     if os.getenv("DISCORD_BOT_TOKEN", "").strip():
         try:
-            await asyncio.wait_for(register_test_application_commands(), timeout=1.5)
+            # This human-facing status route has no Discord 3-second deadline;
+            # allow both guarded Discord API calls to finish before reporting.
+            commands_registered = await asyncio.wait_for(
+                register_test_application_commands(), timeout=5.0
+            )
         except TimeoutError:
             log.warning("Test command registration timed out during status check.")
     return {
         "service": "FyLith Discord serverless migration",
         "status": "migration-in-progress",
+        # Registered test commands do not imply that the interaction endpoint
+        # is publicly reachable or that the Gateway bot is available.
+        "test_commands_registered": commands_registered,
         "bot_commands_available": False,
+        "full_bot_available": False,
         "implemented_test_commands": ["/fylith status", "/fylith setup", "/fylith operator-check"],
         "message": "This endpoint is not the complete bot. Do not use as the production interactions URL.",
     }
