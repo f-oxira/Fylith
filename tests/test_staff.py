@@ -75,3 +75,28 @@ class StaffPermissions(unittest.IsolatedAsyncioTestCase):
         with patch('cogs.staff.discord.Member',SimpleNamespace), patch('cogs.staff.load_config',AsyncMock(return_value=cfg)):
             await group.get_command('lb').show(interaction,'weekly')
         self.assertIn('Only Manager+',interaction.response.send_message.await_args.args[0])
+
+class StaffHelpPermissions(unittest.IsolatedAsyncioTestCase):
+    async def test_staff_help_is_available_to_each_configured_staff_tier(self):
+        cfg = {'roles': {'manager_role_ids': ['3'], 'high_staff_role_ids': ['2'], 'staff_team_role_ids': ['1']}}
+        staff = SimpleNamespace(id=5, roles=[SimpleNamespace(id=1)], guild_permissions=SimpleNamespace(administrator=False))
+        high_staff = SimpleNamespace(id=6, roles=[SimpleNamespace(id=2)], guild_permissions=SimpleNamespace(administrator=False))
+        manager = SimpleNamespace(id=7, roles=[SimpleNamespace(id=3)], guild_permissions=SimpleNamespace(administrator=False))
+        admin = SimpleNamespace(id=8, roles=[], guild_permissions=SimpleNamespace(administrator=True))
+        outsider = SimpleNamespace(id=9, roles=[], guild_permissions=SimpleNamespace(administrator=False))
+        users = {member.id: member for member in (staff, high_staff, manager, admin, outsider)}
+        guild = SimpleNamespace(id=1, owner_id=99, get_member=lambda user_id: users.get(user_id))
+        for member in users.values():
+            member.guild = guild
+        group = StaffGroup(SimpleNamespace(db=SimpleNamespace()))
+
+        for member in (staff, high_staff, manager, admin):
+            interaction = SimpleNamespace(guild=guild, user=member, response=SimpleNamespace(send_message=AsyncMock()))
+            with patch('cogs.staff.discord.Member', SimpleNamespace), patch('cogs.staff.load_config', AsyncMock(return_value=cfg)):
+                await group.get_command('help').callback(group, interaction)
+            self.assertIn('Staff help', interaction.response.send_message.await_args.kwargs['embed'].title)
+
+        interaction = SimpleNamespace(guild=guild, user=outsider, response=SimpleNamespace(send_message=AsyncMock()))
+        with patch('cogs.staff.discord.Member', SimpleNamespace), patch('cogs.staff.load_config', AsyncMock(return_value=cfg)):
+            await group.get_command('help').callback(group, interaction)
+        self.assertIn('configured Staff', interaction.response.send_message.await_args.args[0])

@@ -279,7 +279,7 @@ class ApplicationApplyView(SafeView):
         if interaction.guild.id != self.guild_id:
             return await interaction.response.send_message('This panel is not for this server.', ephemeral=True)
         settings = await apps.get_settings(self.bot.db, self.guild_id)
-        if not settings or not settings.get('enabled') or not interaction.message or str(interaction.channel_id) != str(settings.get('panel_channel_id')):
+        if not settings or not settings.get('enabled') or not interaction.message:
             return await interaction.response.send_message('This panel is not currently active. Please contact a manager.', ephemeral=True)
         if not self.bot.user or interaction.message.author.id != self.bot.user.id:
             return await interaction.response.send_message('This is not an active bot-owned application panel.', ephemeral=True)
@@ -1868,8 +1868,17 @@ class ApplicationsGroup(app_commands.Group):
         target = channel
         if target is None and settings.get('panel_channel_id'):
             target = guild.get_channel(int(settings['panel_channel_id']))
+            if target is None:
+                try:
+                    target = await guild.fetch_channel(int(settings['panel_channel_id']))
+                except (discord.HTTPException, discord.ClientException, asyncio.TimeoutError, ValueError, TypeError):
+                    target = None
         if target is None:
-            return await interaction.response.send_message('Set a panel channel in /applications setup or provide a channel.', ephemeral=True)
+            # A manager can post directly where they invoked the command; setup
+            # is optional for sending a panel, but the destination must be text.
+            target = interaction.channel
+        if not isinstance(target, discord.TextChannel) or target.guild.id != guild.id:
+            return await interaction.response.send_message('Choose a text channel in this server, provide one, or run the command in a text channel.', ephemeral=True)
         service = self.bot.get_cog('Applications')
         if service is None:
             return await interaction.response.send_message('Application service is unavailable.', ephemeral=True)

@@ -12,7 +12,7 @@ class OfflineStartup(unittest.IsolatedAsyncioTestCase):
             bot.tree.sync=AsyncMock(return_value=[]);bot.refresh_panels=AsyncMock()
             async with bot:
                 await bot.setup_hook()
-                for name in ('ticket','tickets','reopen','gw','config','staff','weekly','loa','closerequest','su','reactionrole','health','announce','private-strikes','ticket-assistance','test-tickets','ticket-refresh','winner-deadline','active-ticket-role','staff-onboarding','notebook','ping-protection','staffstatsme','mute','unmute','warn','kick','ban','purge','modcase','modconfig'):
+                for name in ('ticket','tickets','reopen','gw','config','staff','weekly','loa','closerequest','su','reactionrole','health','announce','private-strikes','ticket-assistance','test-tickets','ticket-refresh','winner-deadline','active-ticket-role','staff-onboarding','notebook','ping-protection','staffstatsme','mute','unmute','warn','kick','ban','purge','modcase','modconfig','fylith'):
                     self.assertIsNotNone(bot.tree.get_command(name),name)
                 config=bot.tree.get_command('config')
                 self.assertIn('view',{command.name for command in config.commands})

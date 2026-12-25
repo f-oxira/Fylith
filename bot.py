@@ -181,6 +181,8 @@ class Bot(commands.Bot):
         self.tree.add_command(StaffGroup(self))
         self.tree.add_command(WeeklyGroup(self))
         self.tree.add_command(NotebookGroup(self))
+        from cogs.fylith import FylithGroup
+        self.tree.add_command(FylithGroup(self))
 
 
         # Register persistent panel components and global commands.
