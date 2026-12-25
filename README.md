@@ -86,7 +86,7 @@ Discord's own permission model still applies: role hierarchy and bot permissions
 
 ### Operator controls and diagnostics
 
-Authorized bot operators have a separate audited super-user dashboard for runtime status, diagnostics, database connectivity, loaded components, logs/audit history, maintenance controls, and guarded operational actions. `/su` is intended for authorized operators only; ordinary server managers do not automatically receive operator access.
+Authorized bot operators have a separate audited super-user dashboard for runtime status, diagnostics, database connectivity, loaded components, logs/audit history, maintenance controls, and guarded operational actions. `/su` is intended for authorized operators only; ordinary server managers do not automatically receive operator access. The legacy `/fylith` group provides `/fylith status` (Gateway/database health and per-server initialization marker), `/fylith setup` (manager/admin-only, records initialization without changing channels or roles), and `/fylith operator-check` (reports only whether the caller is in the configured operator list). Use `/config check` for the detailed server-readiness report.
 
 ## Command map
 
@@ -100,6 +100,7 @@ These are entry points, not a complete list of subcommands. Discord may hide a c
 | Staff lifecycle | `/applications`, `/onboarding`, `/staff-onboarding`, `/loa`, `/staff`, `/weekly`, `/strikes`, `/private-strikes` |
 | Configuration and health | `/config`, `/health`, `/ticket-refresh` |
 | Community participation | `/suggestions`, `/reactionrole` |
+| FyLith status and setup | `/fylith status`, `/fylith setup`, `/fylith operator-check` |
 | Operator-only | `/su` (authorized operators only) |
 
 Use Discord's slash-command picker for the current registered command schema, then consult the [project guide](docs/BOT-GUIDE.md) and each feature's readiness/status command for server-specific setup.

@@ -55,6 +55,11 @@ CREATE TABLE IF NOT EXISTS ticket_panel_questions (guild_id TEXT NOT NULL,messag
 CREATE TABLE IF NOT EXISTS manager_health_channels (guild_id TEXT PRIMARY KEY,channel_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reaction_roles (guild_id TEXT NOT NULL,channel_id TEXT NOT NULL,message_id TEXT NOT NULL,emoji_key TEXT NOT NULL,emoji_display TEXT NOT NULL,role_id TEXT NOT NULL,policy_hash TEXT NOT NULL,PRIMARY KEY(guild_id,message_id,emoji_key),UNIQUE(guild_id,role_id));
 CREATE TABLE IF NOT EXISTS reaction_role_grants (guild_id TEXT NOT NULL,role_id TEXT NOT NULL,user_id TEXT NOT NULL,PRIMARY KEY(guild_id,role_id,user_id));
+CREATE TABLE IF NOT EXISTS fylith_guild_setup (
+    guild_id TEXT PRIMARY KEY,
+    initialized_by TEXT NOT NULL,
+    initialized_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS configs (
     guild_id   TEXT PRIMARY KEY,
     data       TEXT NOT NULL,

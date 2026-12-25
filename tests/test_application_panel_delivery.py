@@ -78,7 +78,7 @@ async def test_open_readiness_passes_only_with_complete_private_setup(db):
 
 
 @pytest.mark.asyncio
-async def test_previously_posted_panel_remains_usable_after_a_repost(db):
+async def test_previously_posted_panel_in_another_channel_remains_usable_after_repost(db):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from cogs.applications import Applications, ApplicationApplyView
@@ -86,7 +86,7 @@ async def test_previously_posted_panel_remains_usable_after_a_repost(db):
     class Member:
         id = 4
     await applications.ensure_settings(db, 1)
-    await applications.set_settings(db, 1, enabled=True, panel_channel_id='22', panel_message_id='100')
+    await applications.set_settings(db, 1, enabled=True, panel_channel_id='23', panel_message_id='100')
     await db.execute("""INSERT INTO staff_app_message_intents
         (guild_id,kind,subject_id,destination_id,marker,state,message_id,created_at,updated_at,actor_id)
         VALUES('1','panel','panel','22','old-panel-marker','sent','99',1,1,'3')""")
@@ -364,16 +364,14 @@ async def test_confirmed_missing_preserves_history_and_allows_new_attempt(db):
 
 
 @pytest.mark.asyncio
-async def test_configuration_conflict_records_id_and_prevents_retry(db):
+async def test_panel_can_be_posted_to_a_different_channel_without_setup_conflict(db):
     await applications.ensure_settings(db, 1)
-    intent = await delivery.reserve_panel(db, 1, 22, 4)
     await applications.set_settings(db, 1, panel_channel_id='23')
-    assert not await delivery.record_panel(db, 1, intent['id'], 22, 99)
-    row = await db.fetchone('SELECT * FROM staff_app_message_intents WHERE id=?', (intent['id'],))
-    assert (row['state'], row['message_id']) == ('uncertain', '99')
-    assert not await delivery.confirm_panel_missing(db, 1, intent['id'], 4)
-    assert not await delivery.reserve_panel(db, 1, 23, 4)
-    assert (await applications.get_settings(db, 1))['panel_message_id'] is None
+    intent = await delivery.reserve_panel(db, 1, 22, 4)
+    assert intent
+    assert await delivery.record_panel(db, 1, intent['id'], 22, 99)
+    settings = await applications.get_settings(db, 1)
+    assert (settings['panel_channel_id'], settings['panel_message_id']) == ('22', '99')
 
 
 @pytest.mark.asyncio
@@ -406,3 +404,37 @@ async def test_ambiguous_panel_send_requires_inspection_before_retry(db):
         assert 'recorded' in result
         assert (await applications.get_settings(db, 1))['panel_message_id'] == '99'
         assert bot.add_view.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_manager_can_post_panel_in_command_channel_without_setup_or_opening_apps(db):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from cogs.applications import ApplicationsGroup
+
+    class FakeTextChannel:
+        pass
+
+    await applications.ensure_settings(db, 1)
+    guild = SimpleNamespace(id=1, get_channel=lambda _: None, fetch_channel=AsyncMock())
+    channel = FakeTextChannel()
+    channel.id = 22
+    channel.guild = guild
+    service = SimpleNamespace(post_panel=AsyncMock(return_value=(True, 'posted')))
+    group = ApplicationsGroup(SimpleNamespace(db=db, get_cog=lambda _: service))
+    group._manager_only = AsyncMock(return_value=True)
+    interaction = SimpleNamespace(
+        guild=guild,
+        channel=channel,
+        user=SimpleNamespace(id=4),
+        response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+    with pytest.MonkeyPatch.context() as patcher:
+        patcher.setattr('cogs.applications.discord.TextChannel', FakeTextChannel)
+        await group.get_command('panel').callback(group, interaction, None)
+
+    service.post_panel.assert_awaited_once_with(guild, channel, 4)
+    interaction.followup.send.assert_awaited_once_with('posted', ephemeral=True)
+    # Sending a panel does not implicitly open applications.
+    assert not (await applications.get_settings(db, 1))['enabled']
