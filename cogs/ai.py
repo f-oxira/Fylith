@@ -4,7 +4,6 @@ import logging
 from io import BytesIO
 import os
 import re
-import random
 import sqlite3
 import sys
 import time
@@ -62,55 +61,6 @@ FOXIRA_PROFILE = (
     "Be clear that these are the details currently known; do not invent Foxira's real name, age, location, "
     "job, education, personal life, or contributions beyond what has been confirmed."
 )
-
-
-QUEEN_INSULT_REPLIES = (
-    "Don't talk to my queen like that. Try again with some manners.",
-    "Careful. That's an Owner you're speaking about. Keep it respectful.",
-    "My queen deserves respect. Rephrase that before you embarrass yourself further.",
-    "Absolutely not. We do not speak to the Queen like that here.",
-    "The Royal Guard has reviewed your attitude and found it lacking.",
-    "You can disagree without being disrespectful. Try that.",
-    "My queen is not accepting unsolicited nonsense today.",
-    "That tone has been denied by royal decree.",
-    "Respectfully, take that attitude somewhere else.",
-    "The Queen's patience is not a renewable resource. Be civil.",
-    "We can have a conversation without the cheap shots.",
-    "Not in this server. Keep it respectful when speaking about Foxira.",
-    "Your message has failed the basic manners inspection.",
-    "The palace requests that you try being decent.",
-    "My queen doesn't need to entertain that kind of disrespect.",
-    "That was unnecessary. Make your point without the insult.",
-    "Royal reminder: criticism is fine; personal insults aren't.",
-    "Let's rewind that sentence and add some respect.",
-    "The Queen has better things to do than entertain rude comments.",
-    "Nope. You can express yourself without talking down to her.",
-    "The Royal Department of Manners would like a word.",
-    "You have been officially advised to choose a better tone.",
-    "We protect the peace around here. Keep it civil.",
-    "That comment could use a manners update.",
-    "My queen is an Owner. Speak to her with basic respect.",
-    "Disagreement accepted. Disrespect rejected.",
-    "Let's keep the conversation useful instead of personal.",
-    "The royal court recommends an apology and a calmer rewrite.",
-    "Try again, but this time leave the insult out.",
-    "Respect Foxira. That's the whole announcement.",
-)
-QUEEN_INSULT_TERMS = (
-    "idiot", "stupid", "dumb", "ugly", "loser", "clown", "pathetic",
-    "shut up", "hate you", "useless", "worthless", "annoying", "trash",
-    "moron", "bitch", "slut", "whore", "stfu", "fuck you", "screw you",
-)
-
-def is_queen_insult(message):
-    if message.author.bot or message.author.id == FOXIRA_ID:
-        return False
-    targets_queen = any(str(member.id) == str(FOXIRA_ID) for member in message.mentions)
-    normalized = re.sub(r"[^a-z0-9 ]", " ", (message.content or "").lower())
-    normalized = " ".join(normalized.split())
-    names_queen = "foxira" in normalized
-    insulted = any(term in normalized for term in QUEEN_INSULT_TERMS)
-    return insulted and (targets_queen or names_queen)
 
 
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -1760,13 +1710,6 @@ async def on_message(message):
             protected_ids = set(json.loads(protection_row["desired_users"] or "[]"))
             if protected_ids.intersection(str(member.id) for member in message.mentions):
                 return
-
-    if is_queen_insult(message):
-        await message.channel.send(
-            random.choice(QUEEN_INSULT_REPLIES),
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        return
 
     if message.content.strip().lower() == ".ym" or message.content.strip().lower().startswith(".ym "):
         command_parts = message.content.strip().split(maxsplit=2)
