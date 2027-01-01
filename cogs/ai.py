@@ -415,6 +415,30 @@ def set_conversation_mode(enabled):
     db.commit()
 
 
+def ai_channel_muted(channel_id):
+    row = db.execute(
+        "SELECT setting_value FROM bot_settings WHERE setting_key=?",
+        (f"ai_channel_muted:{int(channel_id)}",),
+    ).fetchone()
+    return bool(row and row[0].lower() in ("on", "true", "1", "muted"))
+
+
+def set_ai_channel_muted(channel_id, muted):
+    db.execute(
+        "INSERT INTO bot_settings(setting_key, setting_value) VALUES(?, ?) "
+        "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
+        (f"ai_channel_muted:{int(channel_id)}", "on" if muted else "off"),
+    )
+    db.commit()
+
+
+def can_control_ai_channel(message):
+    if message.author.id in OWNER_IDS:
+        return True
+    permissions = getattr(message.author, "guild_permissions", None)
+    return bool(permissions and (permissions.manage_messages or permissions.administrator))
+
+
 def is_directly_addressed(message):
     if client.user and client.user in message.mentions:
         return True
@@ -1656,6 +1680,37 @@ async def on_message(message):
             await handle_image_command(message)
             return
         await handle_owner_command(message)
+        return
+
+    # Per-channel voice control: these exact phrases pause/resume only this
+    # channel's AI replies. State is stored in bot_settings, so it survives restarts.
+    normalized_control = " ".join(re.sub(r"[^a-z0-9 ]", " ", message.content.lower()).split())
+    is_pause_phrase = normalized_control in ("fylith stfu", "fylith shut up", "fylith be quiet")
+    is_resume_phrase = normalized_control in ("fylith", "fylith ai")
+    if is_pause_phrase or (is_resume_phrase and ai_channel_muted(message.channel.id)):
+        if not can_control_ai_channel(message):
+            await message.reply(
+                "Only a server moderator or bot owner can change FyLith's AI reply state in this channel.",
+                mention_author=False,
+            )
+            return
+        if is_pause_phrase:
+            set_ai_channel_muted(message.channel.id, True)
+            await message.reply(
+                "Okay — I'll stay quiet in this channel. Say **Fylith** when you want me to reply here again.",
+                mention_author=False,
+            )
+        else:
+            set_ai_channel_muted(message.channel.id, False)
+            await message.reply(
+                "I'm listening again in this channel.",
+                mention_author=False,
+            )
+        return
+
+    # While muted, ignore all ordinary messages in this channel. Other channels
+    # and the main Fylith bot's non-AI features are unaffected.
+    if ai_channel_muted(message.channel.id):
         return
 
     if message.author.id in ignored_user_ids:
