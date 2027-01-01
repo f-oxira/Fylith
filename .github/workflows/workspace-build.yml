@@ -1,0 +1,176 @@
+name: FyLith workspace build
+
+run-name: FyLith Build ${{ inputs.job_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "Unique build job ID"
+        required: true
+        type: string
+      release_tag:
+        description: "Temporary release containing the project ZIP"
+        required: true
+        type: string
+      kind:
+        description: "Project build type"
+        required: true
+        type: choice
+        options:
+          - python
+          - gradle
+      java_version:
+        description: "Java version for Gradle projects"
+        required: true
+        default: "21"
+        type: choice
+        options:
+          - "17"
+          - "21"
+          - "25"
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare isolated project archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - name: Validate job inputs and download private archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JOB_ID: ${{ inputs.job_id }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if ! [[ "$JOB_ID" =~ ^[a-f0-9]{32}$ ]]; then
+            echo "Invalid job ID" >&2
+            exit 1
+          fi
+          if ! [[ "$RELEASE_TAG" == "fylith-job-$JOB_ID" ]]; then
+            echo "Invalid release tag" >&2
+            exit 1
+          fi
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern project.zip --dir .
+          test -s project.zip
+          test "$(stat -c%s project.zip)" -le 26214400
+      - name: Pass archive to isolated build job
+        uses: actions/upload-artifact@v4
+        with:
+          name: fylith-${{ inputs.job_id }}
+          path: project.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Build untrusted project in an ephemeral runner
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: {}
+    steps:
+      - name: Download project archive
+        uses: actions/download-artifact@v4
+        with:
+          name: fylith-${{ inputs.job_id }}
+          path: project-archive
+      - name: Extract and validate archive
+        shell: bash
+        run: |
+          python - <<'PY'
+          import pathlib, zipfile
+          archive = pathlib.Path("project-archive/project.zip")
+          target = pathlib.Path("project")
+          target.mkdir()
+          total = 0
+          count = 0
+          with zipfile.ZipFile(archive) as bundle:
+              for item in bundle.infolist():
+                  name = item.filename.replace("\\", "/")
+                  parts = pathlib.PurePosixPath(name).parts
+                  mode = item.external_attr >> 16
+                  if name.startswith("/") or any(p in ("", ".", "..") for p in parts):
+                      raise SystemExit("Unsafe archive path rejected")
+                  if mode & 0o170000 == 0o120000:
+                      raise SystemExit("Symbolic links are not allowed")
+                  if item.is_dir():
+                      continue
+                  count += 1
+                  total += item.file_size
+                  if count > 500 or total > 52428800:
+                      raise SystemExit("Archive exceeds extraction limits")
+                  output = target.joinpath(*parts)
+                  output.parent.mkdir(parents=True, exist_ok=True)
+                  with bundle.open(item) as source, output.open("xb") as destination:
+                      destination.write(source.read())
+          if count == 0:
+              raise SystemExit("Project archive is empty")
+          PY
+      - name: Set up Python
+        if: inputs.kind == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies and run tests
+        if: inputs.kind == 'python'
+        working-directory: project
+        run: |
+          if [ -f requirements.txt ]; then
+            python -m pip install --disable-pip-version-check -r requirements.txt
+          fi
+          python -m unittest discover -v
+      - name: Set up Java
+        if: inputs.kind == 'gradle'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java_version }}
+      - name: Detect Gradle wrapper
+        if: inputs.kind == 'gradle'
+        id: gradle_wrapper
+        working-directory: project
+        run: |
+          if [ -f ./gradlew ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up compatible Gradle
+        if: inputs.kind == 'gradle' && steps.gradle_wrapper.outputs.present == 'false'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+          cache-disabled: true
+      - name: Build Gradle project
+        if: inputs.kind == 'gradle'
+        working-directory: project
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon build
+          else
+            gradle --no-daemon build
+          fi
+
+  cleanup:
+    name: Remove temporary project archive
+    if: always()
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - name: Delete temporary release and tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          JOB_ID: ${{ inputs.job_id }}
+        run: |
+          if [[ "$JOB_ID" =~ ^[a-f0-9]{32}$ ]] && [[ "$RELEASE_TAG" == "fylith-job-$JOB_ID" ]]; then
+            gh release delete "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          fi
