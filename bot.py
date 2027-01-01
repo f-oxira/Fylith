@@ -184,6 +184,14 @@ class Bot(commands.Bot):
         from cogs.fylith import FylithGroup
         self.tree.add_command(FylithGroup(self))
 
+        # Optional Gemini AI features run inside this same Gateway process and
+        # reuse the main bot token; no second Discord client is started.
+        if os.getenv("GEMINI_API_KEY", "").strip():
+            os.environ.setdefault("AI_DB_PATH", os.path.join(data_dir, "ai.sqlite3"))
+            os.environ.setdefault("AI_BACKUP_DIR", os.path.join(data_dir, "ai-backups"))
+            os.environ.setdefault("AI_WORKSPACE_ROOT", os.path.join(data_dir, "ai-workspaces"))
+            await self.load_extension("cogs.ai")
+
 
         # Register persistent panel components and global commands.
         from cogs.tickets import PanelView, OpenTicketView, ClosedTicketView, CloseRequestView, LegacyTranscriptView
