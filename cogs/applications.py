@@ -1526,9 +1526,23 @@ class ApplicationConfigChannelSelect(discord.ui.ChannelSelect):
         if not interaction.guild:
             return await interaction.response.send_message('Server only.', ephemeral=True)
         settings = await apps.ensure_settings(self.bot.db, interaction.guild.id)
-        channel = self.values[0] if self.values else None
-        if channel and (not isinstance(channel, discord.TextChannel) or channel.guild.id != interaction.guild.id):
-            return await interaction.response.send_message('Choose a text channel in this server.', ephemeral=True)
+        selected = self.values[0] if self.values else None
+        channel = None
+        if selected is not None:
+            # Resolve the component value through this guild's cache/API. ChannelSelect
+            # values can be partial channel objects on some discord.py/API paths, so
+            # validating the raw value with isinstance(TextChannel) is too brittle.
+            selected_id = getattr(selected, 'id', None)
+            if selected_id is None:
+                return await interaction.response.send_message('I could not resolve that channel. Please select a text channel from this server again.', ephemeral=True)
+            channel = interaction.guild.get_channel(int(selected_id))
+            if channel is None:
+                try:
+                    channel = await interaction.guild.fetch_channel(int(selected_id))
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    channel = None
+            if not isinstance(channel, discord.TextChannel) or channel.guild.id != interaction.guild.id:
+                return await interaction.response.send_message('Choose a text channel in this server.', ephemeral=True)
         if channel:
             if self.field == 'panel_channel_id':
                 p = channel.permissions_for(interaction.guild.me) if interaction.guild.me else None
