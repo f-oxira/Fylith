@@ -40,7 +40,12 @@ CHANNEL_ID = int(os.getenv("AI_CHANNEL_ID", "0"))
 PRIMARY_OWNER_ID = int(os.getenv("AI_PRIMARY_OWNER_ID", os.getenv("DISCORD_OWNER_ID", "0")))
 OWNER_ID = int(os.getenv("DISCORD_OWNER_ID", str(PRIMARY_OWNER_ID)))
 FOXIRA_ID = int(os.getenv("AI_CO_OWNER_ID", "0"))
-OWNER_IDS = {user_id for user_id in (OWNER_ID, FOXIRA_ID) if user_id}
+_configured_owner_ids = {
+    int(value.strip())
+    for value in os.getenv("AI_OWNER_IDS", os.getenv("BOT_OPERATOR_IDS", "")).split(",")
+    if value.strip().isdigit()
+}
+OWNER_IDS = {user_id for user_id in (OWNER_ID, FOXIRA_ID, *_configured_owner_ids) if user_id}
 OWNER_NAME = os.getenv("OWNER_NAME", "Youssef")
 DISCORD_INVITE = "https://discord.gg/k8uyA3Vfas"
 OWNER_PROFILE = "Youssef is the Founder & Owner of FyLith AI."
