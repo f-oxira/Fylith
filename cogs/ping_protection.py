@@ -1,6 +1,7 @@
 """Per-guild mention protection handled by Fylith, not Discord AutoMod."""
 import json
 import random
+import re
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -42,7 +43,56 @@ PING_REPLIES = (
     "The Queen's time is precious. Please don't spend it with unnecessary pings.",
 )
 
-class PingProtectionGroup(app_commands.Group):
+ 
+QUEEN_INSULT_REPLIES = (
+    "Don't talk to my queen like that. Try again with some manners.",
+    "Careful. That's an Owner you're speaking about. Keep it respectful.",
+    "My queen deserves respect. Rephrase that before you embarrass yourself further.",
+    "Absolutely not. We do not speak to the Queen like that here.",
+    "The Royal Guard has reviewed your attitude and found it lacking.",
+    "You can disagree without being disrespectful. Try that.",
+    "My queen is not accepting unsolicited nonsense today.",
+    "That tone has been denied by royal decree.",
+    "Respectfully, take that attitude somewhere else.",
+    "The Queen's patience is not a renewable resource. Be civil.",
+    "We can have a conversation without the cheap shots.",
+    "Not in this server. Keep it respectful when speaking about Foxira.",
+    "Your message has failed the basic manners inspection.",
+    "The palace requests that you try being decent.",
+    "My queen doesn't need to entertain that kind of disrespect.",
+    "That was unnecessary. Make your point without the insult.",
+    "Royal reminder: criticism is fine; personal insults aren't.",
+    "Let's rewind that sentence and add some respect.",
+    "The Queen has better things to do than entertain rude comments.",
+    "Nope. You can express yourself without talking down to her.",
+    "The Royal Department of Manners would like a word.",
+    "You have been officially advised to choose a better tone.",
+    "We protect the peace around here. Keep it civil.",
+    "That comment could use a manners update.",
+    "My queen is an Owner. Speak to her with basic respect.",
+    "Disagreement accepted. Disrespect rejected.",
+    "Let's keep the conversation useful instead of personal.",
+    "The royal court recommends an apology and a calmer rewrite.",
+    "Try again, but this time leave the insult out.",
+    "Respect Foxira. That's the whole announcement.",
+)
+QUEEN_INSULT_TERMS = (
+    "idiot", "stupid", "dumb", "ugly", "loser", "clown", "pathetic",
+    "shut up", "hate you", "useless", "worthless", "annoying", "trash",
+    "moron", "bitch", "slut", "whore", "stfu", "fuck you", "screw you",
+)
+
+def is_queen_insult(message):
+    if message.author.bot or message.author.id == QUEEN_USER_ID:
+        return False
+    normalized = re.sub(r"[^a-z0-9 ]", " ", (message.content or "").lower())
+    normalized = " ".join(normalized.split())
+    targets_queen = any(str(member.id) == str(QUEEN_USER_ID) for member in message.mentions)
+    names_queen = "foxira" in normalized
+    insulted = any(term in normalized for term in QUEEN_INSULT_TERMS)
+    return insulted and (targets_queen or names_queen)
+
+\nclass PingProtectionGroup(app_commands.Group):
     def __init__(self, bot):
         super().__init__(name="ping-protection", description="Have Fylith remove direct pings to protected members")
         self.bot = bot
@@ -144,9 +194,15 @@ class PingProtectionService(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message):
-        if message.guild is None or message.author.bot or message.webhook_id is not None:
+        if message.author.bot or message.webhook_id is not None:
             return
-        if not message.mentions:
+        if is_queen_insult(message):
+            try:
+                await message.channel.send(random.choice(QUEEN_INSULT_REPLIES), allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException:
+                pass
+            return
+        if message.guild is None or not message.mentions:
             return
         row = await self.bot.db.fetchone(
             "SELECT desired_users FROM ping_protection_rules WHERE guild_id=?",
