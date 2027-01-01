@@ -37,16 +37,13 @@ RUNNER_GITHUB_TOKEN = os.getenv("RUNNER_GITHUB_TOKEN", "").strip()
 RUNNER_GITHUB_REPOSITORY = os.getenv("RUNNER_GITHUB_REPOSITORY", "youssefamer305/FyLith-AI-Bot").strip()
 RUNNER_GITHUB_WORKFLOW = os.getenv("RUNNER_GITHUB_WORKFLOW", "workspace-build.yml").strip()
 CHANNEL_ID = int(os.getenv("AI_CHANNEL_ID", "0"))
-PRIMARY_OWNER_ID = 1142545611707646124
+PRIMARY_OWNER_ID = int(os.getenv("AI_PRIMARY_OWNER_ID", os.getenv("DISCORD_OWNER_ID", "0")))
 OWNER_ID = int(os.getenv("DISCORD_OWNER_ID", str(PRIMARY_OWNER_ID)))
 FOXIRA_ID = int(os.getenv("AI_CO_OWNER_ID", "0"))
 OWNER_IDS = {user_id for user_id in (OWNER_ID, FOXIRA_ID) if user_id}
 OWNER_NAME = os.getenv("OWNER_NAME", "Youssef")
 DISCORD_INVITE = "https://discord.gg/k8uyA3Vfas"
-OWNER_PROFILE = (
-    "Youssef — Founder & Owner of FyLith AI. He created and developed the bot. "
-    f"Discord user ID: {PRIMARY_OWNER_ID}. Discord server: {DISCORD_INVITE}"
-)
+OWNER_PROFILE = "Youssef is the Founder & Owner of FyLith AI."
 FOXIRA_PROFILE = "Foxira is a Co-Owner and contributor to the FyLith AI project."
 
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -1811,9 +1808,11 @@ class FyLithAIService(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
+    @commands.Cog.listener()
     async def on_message(self, message):
         await on_message(message)
 
+    @commands.Cog.listener()
     async def on_ready(self):
         start_background_tasks()
         log.info("FyLith AI service is ready on the main Gateway bot.")
