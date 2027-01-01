@@ -167,9 +167,10 @@ class HealthGroup(app_commands.Group):
     async def disable(self,i:discord.Interaction):
         if not i.guild or not isinstance(i.user,discord.Member):return await i.response.send_message('Server only.',ephemeral=True)
         if not is_manager_plus(i.user,await load_config(self.bot.db,str(i.guild.id))):return await i.response.send_message('Manager+ only.',ephemeral=True)
+        await i.response.defer(ephemeral=True,thinking=True)
         await self.bot.db.execute('DELETE FROM manager_health_channels WHERE guild_id=?',(str(i.guild.id),))
         await self.bot.log_event(i.guild,'health_channel_disabled',f'<@{i.user.id}> disabled manager permission alerts.')
-        await i.response.send_message('Manager permission warnings disabled.',ephemeral=True)
+        await i.followup.send('Manager permission warnings disabled.',ephemeral=True)
 
 async def operator_command(bot,message,args):
     if not is_operator(message.author):return await su_reply(message,'Not authorised.')
