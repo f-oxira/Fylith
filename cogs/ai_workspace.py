@@ -8,7 +8,7 @@ from pathlib import Path, PurePosixPath
 import re
 import zipfile
 
-WORKSPACE_ROOT = Path(__import__("os").getenv("WORKSPACE_ROOT", "data/workspaces")).resolve()
+WORKSPACE_ROOT = Path(__import__("os").getenv("AI_WORKSPACE_ROOT", str(Path(__import__("os").getenv("DATA_DIR", "data")) / "ai-workspaces"))).resolve()
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_PROJECT_BYTES = 25 * 1024 * 1024
 MAX_FILES = 150
