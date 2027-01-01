@@ -196,36 +196,36 @@ class PingProtectionService(commands.Cog):
     async def on_message(self, message):
         if message.author.bot or message.webhook_id is not None:
             return
+        protected_ping = False
+        if message.guild is not None and message.mentions:
+            row = await self.bot.db.fetchone(
+                "SELECT desired_users FROM ping_protection_rules WHERE guild_id=?",
+                (str(message.guild.id),),
+            )
+            if row:
+                protected = set(json.loads(row["desired_users"] or "[]"))
+                protected_ping = bool(protected.intersection(str(member.id) for member in message.mentions))
+        if protected_ping:
+            me = message.guild.me
+            if me is None or not message.channel.permissions_for(me).manage_messages:
+                return
+            try:
+                await message.delete()
+            except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+                return
+            try:
+                await message.channel.send(
+                    random.choice(PING_REPLIES),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except discord.HTTPException:
+                # Deletion is the important protection action; do not crash the listener
+                # if the channel refuses the follow-up message.
+                return
+            return
         if is_queen_insult(message):
             try:
                 await message.channel.send(random.choice(QUEEN_INSULT_REPLIES), allowed_mentions=discord.AllowedMentions.none())
             except discord.HTTPException:
                 pass
-            return
-        if message.guild is None or not message.mentions:
-            return
-        row = await self.bot.db.fetchone(
-            "SELECT desired_users FROM ping_protection_rules WHERE guild_id=?",
-            (str(message.guild.id),),
-        )
-        if not row:
-            return
-        protected = set(json.loads(row["desired_users"] or "[]"))
-        if not protected.intersection(str(member.id) for member in message.mentions):
-            return
-        me = message.guild.me
-        if me is None or not message.channel.permissions_for(me).manage_messages:
-            return
-        try:
-            await message.delete()
-        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
-            return
-        try:
-            await message.channel.send(
-                random.choice(PING_REPLIES),
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-        except discord.HTTPException:
-            # Deletion is the important protection action; do not crash the listener
-            # if the channel refuses the follow-up message.
             return
