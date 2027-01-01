@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from core.database import Database
-from cogs.ping_protection import PingProtectionGroup, PingProtectionService, PING_REPLIES
+from cogs.ping_protection import PingProtectionGroup, PingProtectionService, PING_REPLIES, QUEEN_INSULT_REPLIES, is_queen_insult
 
 
 class PingProtectionTests(unittest.IsolatedAsyncioTestCase):
@@ -104,7 +104,30 @@ class PingProtectionTests(unittest.IsolatedAsyncioTestCase):
             await self.service.on_message(message)
             message.delete.assert_not_awaited()
 
-    async def test_disable_protection_removes_user_from_desired_list(self):
+
+    async def test_insult_about_foxira_gets_random_royal_response(self):
+        message = SimpleNamespace(
+            author=SimpleNamespace(id=222, bot=False),
+            webhook_id=None,
+            content="Foxira is an idiot",
+            mentions=[],
+            guild=None,
+            channel=SimpleNamespace(send=AsyncMock()),
+        )
+        self.assertTrue(is_queen_insult(message))
+        await self.service.on_message(message)
+        message.channel.send.assert_awaited_once()
+        self.assertIn(message.channel.send.await_args.args[0], QUEEN_INSULT_REPLIES)
+
+    async def test_queen_is_not_moderated_for_self_insult(self):
+        message = SimpleNamespace(
+            author=SimpleNamespace(id=834689653365800960, bot=False),
+            webhook_id=None,
+            content="Foxira is stupid",
+            mentions=[],
+        )
+        self.assertFalse(is_queen_insult(message))
+\n    async def test_disable_protection_removes_user_from_desired_list(self):
         await self.protect(["834689653365800960", "123456789012345678"])
         row = await self.db.fetchone("SELECT desired_users FROM ping_protection_rules WHERE guild_id=?", ("1",))
         users = json.loads(row["desired_users"])
