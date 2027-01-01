@@ -163,7 +163,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -p no:cacheprovider -q
 ```
 
-The current local Python 3.11 Gateway suite is **938 passed, 1 upstream deprecation warning, 15 subtests passed**. The preserved Gateway CI workflow template targets Python 3.11 and 3.13, but GitHub Actions will not auto-run it while the workflow is not under the repository-root `.github/workflows/` directory. Offline tests do not contact Discord and cannot prove live permissions, message delivery, production database safety, or deployment readiness.
+The current local Python 3.11 Gateway suite is **938 passed, 1 upstream deprecation warning, 15 subtests passed** (before the latest selector regression tests). GitHub Actions is configured to run the offline suite on pushes to `main` and `arena/**`, pull requests, and manual dispatch, across Python 3.11 and 3.13. Offline tests do not contact Discord and cannot prove live permissions, message delivery, production database safety, or deployment readiness.
 
 ## Security and release limits
 
