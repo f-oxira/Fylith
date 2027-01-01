@@ -127,7 +127,8 @@ class PingProtectionTests(unittest.IsolatedAsyncioTestCase):
             mentions=[],
         )
         self.assertFalse(is_queen_insult(message))
-\n    async def test_disable_protection_removes_user_from_desired_list(self):
+
+    async def test_disable_protection_removes_user_from_desired_list(self):
         await self.protect(["834689653365800960", "123456789012345678"])
         row = await self.db.fetchone("SELECT desired_users FROM ping_protection_rules WHERE guild_id=?", ("1",))
         users = json.loads(row["desired_users"])
