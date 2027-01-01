@@ -92,7 +92,8 @@ def is_queen_insult(message):
     insulted = any(term in normalized for term in QUEEN_INSULT_TERMS)
     return insulted and (targets_queen or names_queen)
 
-\nclass PingProtectionGroup(app_commands.Group):
+
+class PingProtectionGroup(app_commands.Group):
     def __init__(self, bot):
         super().__init__(name="ping-protection", description="Have Fylith remove direct pings to protected members")
         self.bot = bot
