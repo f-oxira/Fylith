@@ -120,9 +120,10 @@ class ReactionRoleGroup(app_commands.Group):
         if not row:return await i.response.send_message('That role is not registered.',ephemeral=True)
         # Preserve ownership records so re-registering the same role does not
         # silently convert bot-granted roles into manually managed roles.
+        await i.response.defer(ephemeral=True,thinking=True)
         await self.db.execute('DELETE FROM reaction_roles WHERE guild_id=? AND role_id=?',(str(i.guild.id),str(role.id)))
         await self.bot.log_event(i.guild,'reaction_role_removed',f'<@{i.user.id}> unregistered reaction role <@&{role.id}>.')
-        await i.response.send_message('Mapping removed. Existing member roles and message reactions were not changed.',ephemeral=True)
+        await i.followup.send('Mapping removed. Existing member roles and message reactions were not changed.',ephemeral=True)
     @app_commands.command(name='list',description='List configured reaction-role mappings')
     async def list(self,i:discord.Interaction):
         if not await self.check_manager(i):return
