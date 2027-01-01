@@ -119,6 +119,18 @@ class PingProtectionTests(unittest.IsolatedAsyncioTestCase):
         message.channel.send.assert_awaited_once()
         self.assertIn(message.channel.send.await_args.args[0], QUEEN_INSULT_REPLIES)
 
+
+    async def test_insult_reply_to_foxira_is_detected(self):
+        original = SimpleNamespace(author=SimpleNamespace(id=834689653365800960))
+        message = SimpleNamespace(
+            author=SimpleNamespace(id=222, bot=False),
+            webhook_id=None,
+            content="You are stupid",
+            mentions=[],
+            reference=SimpleNamespace(resolved=original),
+        )
+        self.assertTrue(is_queen_insult(message))
+
     async def test_queen_is_not_moderated_for_self_insult(self):
         message = SimpleNamespace(
             author=SimpleNamespace(id=834689653365800960, bot=False),
