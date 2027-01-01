@@ -1903,6 +1903,18 @@ async def on_message(message):
         )
         return
 
+    if any(term in normalized_prompt for term in (
+        "invite link", "discord invite", "server invite", "invite to the server",
+        "send me an invite", "give me an invite", "what is your invite",
+        "whats your invite", "your invite link",
+    )):
+        await message.reply(
+            f"Of course — here's the FyLith Discord invite: {DISCORD_INVITE}",
+            mention_author=False,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return
+
     if is_owner_question(prompt):
         await message.reply(
             f"FyLith AI was founded by Youssef. Foxira is an Owner and co-creator who helps build and maintain the project. Discord server: {DISCORD_INVITE}",
