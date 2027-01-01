@@ -17,7 +17,7 @@ class PingProtectionTests(unittest.IsolatedAsyncioTestCase):
         async def create(**kw):
             rule=SimpleNamespace(id=999,name=kw['name'],creator_id=self.bot.user.id,event_type=kw['event_type'],trigger=kw['trigger'],actions=kw['actions'],enabled=kw['enabled'],exempt_role_ids=set(),exempt_channel_ids=set())
             async def edit(**changes):
-                for k in ('trigger','enabled'):
+                for k in ('trigger','enabled','actions'):
                     if k in changes:setattr(rule,k,changes[k])
                 return rule
             rule.edit=AsyncMock(side_effect=edit);self.rules.append(rule);return rule
@@ -65,6 +65,21 @@ class PingProtectionTests(unittest.IsolatedAsyncioTestCase):
         async def lost(**kw):await apply(**kw);raise RuntimeError('response lost')
         rule.edit.side_effect=lost;await self.desire([a,b]);self.assertIn('not confirmed',await self.group.reconcile(self.guild))
         self.assertIn('verified',await self.group.reconcile(self.guild));rule.edit.assert_awaited_once()
+
+    async def test_legacy_rule_notice_is_upgraded_without_recreating_rule(self):
+        uid='123456789012345678'
+        await self.desire([uid])
+        await self.group.reconcile(self.guild)
+        rule=self.rules[0]
+        from cogs.ping_protection import LEGACY_NOTICE
+        rule.actions=[discord.AutoModRuleAction(type=discord.AutoModRuleActionType.block_message,custom_message=LEGACY_NOTICE)]
+        await self.db.execute("UPDATE ping_protection_rules SET applied_keywords=?,applied_enabled=1,state='ready' WHERE guild_id=?",( __import__('json').dumps(keywords([uid])), '1'))
+        await self.desire([uid,'234567890123456789'])
+        result=await self.group.reconcile(self.guild)
+        self.assertIn('updated',result)
+        self.assertEqual(rule.actions[0].custom_message,NOTICE)
+        self.guild.create_automod_rule.assert_awaited_once()
+
     def test_keyword_capacity(self):
         with self.assertRaises(ValueError):keywords(['123'])
         with self.assertRaises(ValueError):keywords([str(100000000000000000+x) for x in range(501)])
