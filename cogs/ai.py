@@ -42,7 +42,7 @@ OWNER_ID = int(os.getenv("DISCORD_OWNER_ID") or str(PRIMARY_OWNER_ID))
 FOXIRA_ID = int(os.getenv("AI_CO_OWNER_ID") or "0")
 _configured_owner_ids = {
     int(value.strip())
-    for value in os.getenv("AI_OWNER_IDS", os.getenv("BOT_OPERATOR_IDS", "")).split(",")
+    for value in (os.getenv("AI_OWNER_IDS") or os.getenv("BOT_OPERATOR_IDS", "")).split(",")
     if value.strip().isdigit()
 }
 OWNER_IDS = {user_id for user_id in (OWNER_ID, FOXIRA_ID, *_configured_owner_ids) if user_id}
