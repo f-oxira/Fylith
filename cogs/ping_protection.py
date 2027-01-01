@@ -12,7 +12,8 @@ from discord import app_commands
 from core.database import now_epoch
 from cogs.private_strikes import is_manager
 
-NOTICE='This member has disabled direct mentions. Please contact them another way.'
+NOTICE="DON'T PING MY QUEEN. SHE'S BUSY; SUBMIT A REQUEST AND AWAIT APPROVAL."
+LEGACY_NOTICE='This member has disabled direct mentions. Please contact them another way.'
 
 
 def keywords(users):
@@ -22,7 +23,7 @@ def keywords(users):
     return [pattern for value in values for pattern in (f'*<@{value}>*',f'*<@!{value}>*')]
 
 
-def rule_matches(rule, bot_id, marker, expected, enabled):
+def rule_matches(rule, bot_id, marker, expected, enabled, custom_messages=(NOTICE,)):
     """Fail closed if the bot-owned rule was edited outside this feature."""
     trigger=rule.trigger
     return (rule.name==marker and str(rule.creator_id)==str(bot_id)
@@ -32,7 +33,7 @@ def rule_matches(rule, bot_id, marker, expected, enabled):
         and not (trigger.regex_patterns or []) and not (trigger.allow_list or [])
         and not rule.exempt_role_ids and not rule.exempt_channel_ids
         and len(rule.actions)==1 and rule.actions[0].type==discord.AutoModRuleActionType.block_message
-        and rule.actions[0].custom_message==NOTICE and bool(rule.enabled)==bool(enabled))
+        and rule.actions[0].custom_message in custom_messages and bool(rule.enabled)==bool(enabled))
 
 
 class PingProtectionGroup(app_commands.Group):
@@ -71,7 +72,7 @@ class PingProtectionGroup(app_commands.Group):
             if len(candidates)>1:return 'Multiple matching bot-owned rules exist. Inspect them manually; nothing was changed.'
             if candidates:
                 rule=candidates[0]
-                if not rule_matches(rule,self.bot.user.id,row['marker'],wanted_keywords,wanted_enabled):
+                if not rule_matches(rule,self.bot.user.id,row['marker'],wanted_keywords,wanted_enabled,(NOTICE,LEGACY_NOTICE)):
                     return 'A matching rule exists but its settings differ. Inspect it manually; nothing was changed.'
                 await self.db.execute("UPDATE ping_protection_rules SET rule_id=?,applied_keywords=?,applied_enabled=?,state='ready',updated_at=? WHERE guild_id=?",(str(rule.id),json.dumps(wanted_keywords),int(wanted_enabled),now_epoch(),str(guild.id)))
                 return 'Existing AutoMod rule recovered and verified.'
@@ -99,10 +100,10 @@ class PingProtectionGroup(app_commands.Group):
         # configuration, or already matches the intended update after timeout.
         if rule_matches(rule,self.bot.user.id,row['marker'],wanted_keywords,wanted_enabled):
             pass
-        elif rule_matches(rule,self.bot.user.id,row['marker'],old,old_enabled):
+        elif rule_matches(rule,self.bot.user.id,row['marker'],old,old_enabled,(NOTICE,LEGACY_NOTICE)):
             await self.db.execute("UPDATE ping_protection_rules SET state='updating',updated_at=? WHERE guild_id=?",(now_epoch(),str(guild.id)))
             try:
-                rule=await rule.edit(trigger=discord.AutoModTrigger(type=discord.AutoModRuleTriggerType.keyword,keyword_filter=wanted_keywords),enabled=wanted_enabled,reason='Manager updated direct mention protection')
+                rule=await rule.edit(trigger=discord.AutoModTrigger(type=discord.AutoModRuleTriggerType.keyword,keyword_filter=wanted_keywords),actions=[discord.AutoModRuleAction(type=discord.AutoModRuleActionType.block_message,custom_message=NOTICE)],enabled=wanted_enabled,reason='Manager updated direct mention protection')
             except Exception:
                 return 'Rule edit was not confirmed. Use /ping-protection reconcile to compare the actual rule before doing anything else.'
             if not rule_matches(rule,self.bot.user.id,row['marker'],wanted_keywords,wanted_enabled):
