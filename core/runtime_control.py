@@ -56,3 +56,8 @@ async def allow_interaction(interaction):
 
 class GuardedTree(app_commands.CommandTree):
     async def interaction_check(self,interaction): return await allow_interaction(interaction)
+
+    async def on_error(self, interaction, error):
+        """Always turn uncaught slash-command errors into a user-visible response."""
+        from core.interaction_errors import report_interaction_error
+        await report_interaction_error(interaction, error)
