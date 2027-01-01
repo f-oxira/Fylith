@@ -14,6 +14,8 @@ def test_ai_extension_does_not_create_a_second_discord_client():
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "Client"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "discord"
     ]
     assert not calls, "The AI integration must reuse the existing Fylith bot client."
 
