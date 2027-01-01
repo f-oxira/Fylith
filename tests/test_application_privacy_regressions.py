@@ -90,3 +90,73 @@ async def test_review_controls_reject_stale_message_and_wrong_channel():
          patch('cogs.applications.safe_review_channel', new=AsyncMock(return_value=True)) as check:
         assert not await service._can_review_interaction(interaction, 5)
         check.assert_not_awaited()
+
+
+
+@pytest.mark.asyncio
+async def test_channel_select_resolves_partial_selection_with_guild_fetch():
+    """ChannelSelect values are resolved against the current guild before saving."""
+    from cogs.applications import ApplicationConfigChannelSelect
+
+    class TextChannel:
+        def __init__(self, guild):
+            self.id = 99
+            self.guild = guild
+            self.mention = '<#99>'
+
+        def permissions_for(self, _member):
+            return SimpleNamespace(view_channel=True, send_messages=True, embed_links=True)
+
+    guild = SimpleNamespace(id=1, me=object(), get_channel=lambda _channel_id: None)
+    channel = TextChannel(guild)
+    guild.fetch_channel = AsyncMock(return_value=channel)
+    settings = {'enabled': False, 'panel_channel_id': None}
+    bot = SimpleNamespace(db=object())
+    select = SimpleNamespace(
+        bot=bot,
+        field='panel_channel_id',
+        values=[SimpleNamespace(id=99)],  # partial component value, not TextChannel
+    )
+    interaction = SimpleNamespace(
+        guild=guild,
+        response=SimpleNamespace(send_message=AsyncMock()),
+    )
+
+    with patch('cogs.applications.discord.TextChannel', TextChannel), \\
+         patch('cogs.applications.is_manager', new=AsyncMock(return_value=True)), \\
+         patch('cogs.applications.apps.ensure_settings', new=AsyncMock(return_value=settings)), \\
+         patch('cogs.applications.apps.set_settings', new=AsyncMock()) as save:
+        await ApplicationConfigChannelSelect.callback(select, interaction)
+
+    guild.fetch_channel.assert_awaited_once_with(99)
+    save.assert_awaited_once_with(bot.db, 1, panel_channel_id='99', panel_message_id=None)
+    interaction.response.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_channel_select_rejects_non_text_channel_returned_by_guild_fetch():
+    from cogs.applications import ApplicationConfigChannelSelect
+
+    class TextChannel:
+        pass
+
+    guild = SimpleNamespace(id=1, get_channel=lambda _channel_id: None)
+    guild.fetch_channel = AsyncMock(return_value=SimpleNamespace(id=99, guild=guild))
+    select = SimpleNamespace(
+        bot=SimpleNamespace(db=object()),
+        field='panel_channel_id',
+        values=[SimpleNamespace(id=99)],
+    )
+    interaction = SimpleNamespace(
+        guild=guild,
+        response=SimpleNamespace(send_message=AsyncMock()),
+    )
+
+    with patch('cogs.applications.discord.TextChannel', TextChannel), \\
+         patch('cogs.applications.is_manager', new=AsyncMock(return_value=True)), \\
+         patch('cogs.applications.apps.ensure_settings', new=AsyncMock(return_value={'enabled': False})), \\
+         patch('cogs.applications.apps.set_settings', new=AsyncMock()) as save:
+        await ApplicationConfigChannelSelect.callback(select, interaction)
+
+    save.assert_not_awaited()
+    assert 'Choose a text channel' in interaction.response.send_message.await_args.args[0]
