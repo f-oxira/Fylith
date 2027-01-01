@@ -113,8 +113,9 @@ class Bot(commands.Bot):
         self.tree.add_command(CategoryRefreshGroup(self))
         from cogs.announcements import AnnounceGroup
         self.tree.add_command(AnnounceGroup(self))
-        from cogs.ping_protection import PingProtectionGroup
+        from cogs.ping_protection import PingProtectionGroup, PingProtectionService
         self.tree.add_command(PingProtectionGroup(self))
+        await self.add_cog(PingProtectionService(self))
         self.add_view(EventView(self))
         await self.add_cog(ConfigDashboard(self))
         from cogs.suggestions import Suggestions, SuggestionGroup, SuggestionVoteView, SuggestionReviewView
