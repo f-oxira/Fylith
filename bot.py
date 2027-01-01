@@ -47,6 +47,7 @@ class Bot(commands.Bot):
         )
         configured_data_dir = Path(os.getenv("DATA_DIR", "data"))
         data_dir = str(configured_data_dir if configured_data_dir.is_absolute() else Path(__file__).resolve().parent / configured_data_dir)
+        self.data_dir = data_dir
         self.runtime = RuntimeControl(data_dir)
         self.runtime.load()
         self.db = Database(os.path.join(data_dir, "bot.sqlite3"))
@@ -187,9 +188,9 @@ class Bot(commands.Bot):
         # Optional Gemini AI features run inside this same Gateway process and
         # reuse the main bot token; no second Discord client is started.
         if os.getenv("GEMINI_API_KEY", "").strip():
-            os.environ.setdefault("AI_DB_PATH", os.path.join(data_dir, "ai.sqlite3"))
-            os.environ.setdefault("AI_BACKUP_DIR", os.path.join(data_dir, "ai-backups"))
-            os.environ.setdefault("AI_WORKSPACE_ROOT", os.path.join(data_dir, "ai-workspaces"))
+            os.environ.setdefault("AI_DB_PATH", os.path.join(self.data_dir, "ai.sqlite3"))
+            os.environ.setdefault("AI_BACKUP_DIR", os.path.join(self.data_dir, "ai-backups"))
+            os.environ.setdefault("AI_WORKSPACE_ROOT", os.path.join(self.data_dir, "ai-workspaces"))
             await self.load_extension("cogs.ai")
 
 
