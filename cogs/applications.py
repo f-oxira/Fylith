@@ -1705,6 +1705,7 @@ class ApplicationsGroup(app_commands.Group):
     async def config(self, interaction: discord.Interaction):
         if not await self._manager_only(interaction):
             return
+        await interaction.response.defer(ephemeral=True, thinking=True)
         settings = await apps.ensure_settings(self.bot.db, interaction.guild.id)
         questions = await apps.list_questions(self.bot.db, interaction.guild.id, active_only=True)
         service = self.bot.get_cog('Applications')
@@ -1734,7 +1735,7 @@ class ApplicationsGroup(app_commands.Group):
             embed.add_field(name='Readiness issues', value=_trim('\n'.join(f'- {i}' for i in issues[:10]), 1024), inline=False)
         else:
             embed.add_field(name='Readiness', value='Basic configuration looks ready. Still verify review-channel privacy and role hierarchy on the real server.', inline=False)
-        await interaction.response.send_message(embed=embed, view=ApplicationConfigView(self.bot), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(embed=embed, view=ApplicationConfigView(self.bot), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name='setup', description='Configure the staff application system')
     @app_commands.describe(
