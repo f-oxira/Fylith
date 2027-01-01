@@ -112,7 +112,8 @@ def is_queen_insult(message):
     insulted = any(term in normalized for term in QUEEN_INSULT_TERMS)
     return insulted and (targets_queen or names_queen)
 
-\nMODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 IMAGE_MODEL = os.getenv("IMAGE_MODEL", "gemini-3.1-flash-image")
 MAX_HISTORY_TURNS = int(os.getenv("MAX_HISTORY_TURNS", "8"))
 MAX_OUTPUT_TOKENS = int(os.getenv("MAX_OUTPUT_TOKENS", "700"))
