@@ -85,7 +85,7 @@ QUEEN_INSULT_TERMS = (
 def is_queen_insult(message):
     if message.author.bot or message.author.id == QUEEN_USER_ID:
         return False
-    normalized = re.sub(r"[^a-z0-9 ]", " ", (message.content or "").lower())
+    normalized = re.sub(r"[^a-z0-9 ]", " ", (getattr(message, "content", "") or "").lower())
     normalized = " ".join(normalized.split())
     targets_queen = any(str(member.id) == str(QUEEN_USER_ID) for member in message.mentions)
     names_queen = "foxira" in normalized
