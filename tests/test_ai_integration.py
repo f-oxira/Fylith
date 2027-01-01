@@ -44,3 +44,17 @@ def test_ai_extension_is_loaded_only_when_gemini_is_configured():
     source = (ROOT / "bot.py").read_text(encoding="utf-8")
     assert 'if os.getenv("GEMINI_API_KEY", "").strip():' in source
     assert 'await self.load_extension("cogs.ai")' in source
+
+    
+def test_ai_channel_pause_and_wake_phrases_are_persistent_and_scoped():
+    source = (ROOT / "cogs" / "ai.py").read_text(encoding="utf-8")
+    module = ast.parse(source)
+    names = {
+        node.name for node in module.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    assert {"ai_channel_muted", "set_ai_channel_muted", "can_control_ai_channel"} <= names
+    assert 'f"ai_channel_muted:{int(channel_id)}"' in source
+    assert '"fylith stfu"' in source
+    assert 'normalized_control in ("fylith", "fylith ai")' in source
+    assert "if ai_channel_muted(message.channel.id):\n        return" in source
