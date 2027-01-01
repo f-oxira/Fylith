@@ -122,9 +122,9 @@ async def test_channel_select_resolves_partial_selection_with_guild_fetch():
         response=SimpleNamespace(send_message=AsyncMock()),
     )
 
-    with patch('cogs.applications.discord.TextChannel', TextChannel), \\
-         patch('cogs.applications.is_manager', new=AsyncMock(return_value=True)), \\
-         patch('cogs.applications.apps.ensure_settings', new=AsyncMock(return_value=settings)), \\
+    with patch('cogs.applications.discord.TextChannel', TextChannel), \
+         patch('cogs.applications.is_manager', new=AsyncMock(return_value=True)), \
+         patch('cogs.applications.apps.ensure_settings', new=AsyncMock(return_value=settings)), \
          patch('cogs.applications.apps.set_settings', new=AsyncMock()) as save:
         await ApplicationConfigChannelSelect.callback(select, interaction)
 
@@ -152,9 +152,9 @@ async def test_channel_select_rejects_non_text_channel_returned_by_guild_fetch()
         response=SimpleNamespace(send_message=AsyncMock()),
     )
 
-    with patch('cogs.applications.discord.TextChannel', TextChannel), \\
-         patch('cogs.applications.is_manager', new=AsyncMock(return_value=True)), \\
-         patch('cogs.applications.apps.ensure_settings', new=AsyncMock(return_value={'enabled': False})), \\
+    with patch('cogs.applications.discord.TextChannel', TextChannel), \
+         patch('cogs.applications.is_manager', new=AsyncMock(return_value=True)), \
+         patch('cogs.applications.apps.ensure_settings', new=AsyncMock(return_value={'enabled': False})), \
          patch('cogs.applications.apps.set_settings', new=AsyncMock()) as save:
         await ApplicationConfigChannelSelect.callback(select, interaction)
 
