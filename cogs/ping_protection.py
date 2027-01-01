@@ -89,8 +89,11 @@ def is_queen_insult(message):
     normalized = " ".join(normalized.split())
     targets_queen = any(str(member.id) == str(QUEEN_USER_ID) for member in message.mentions)
     names_queen = "foxira" in normalized
+    reference = getattr(message, "reference", None)
+    resolved = getattr(reference, "resolved", None) if reference else None
+    reply_to_queen = getattr(getattr(resolved, "author", None), "id", None) == QUEEN_USER_ID
     insulted = any(term in normalized for term in QUEEN_INSULT_TERMS)
-    return insulted and (targets_queen or names_queen)
+    return insulted and (targets_queen or names_queen or reply_to_queen)
 
 
 class PingProtectionGroup(app_commands.Group):
