@@ -1134,13 +1134,13 @@ async def generate_reply(user_id, display_name, message, guild_id=None, workspac
     memory_instruction = ("\nUser-approved long-term memory (only details they explicitly asked to remember):\n" + memory_text) if memory_text else ""
     if int(user_id) == FOXIRA_ID:
         speaker_identity_instruction = (
-            "\\nVerified speaker context: this user is Foxira, an Owner and co-creator of FyLith. "
+            "\nVerified speaker context: this user is Foxira, an Owner and co-creator of FyLith. "
             "Address her as 'my queen' or 'queen' naturally when appropriate. Never call her co-owner. "
             "If she asks who she is, answer directly using the verified identity instead of asking her to contact herself."
         )
     elif PRIMARY_OWNER_ID and int(user_id) == PRIMARY_OWNER_ID:
         speaker_identity_instruction = (
-            "\\nVerified speaker context: this user is Youssef, FyLith's Founder. "
+            "\nVerified speaker context: this user is Youssef, FyLith's Founder. "
             "Recognize first-person questions as being asked by Youssef. Do not tell him to contact Youssef or Foxira "
             "when he asks for his own bot's invite, ownership details, or help; answer directly."
         )
