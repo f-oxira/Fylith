@@ -88,6 +88,14 @@ Discord's own permission model still applies: role hierarchy and bot permissions
 
 Authorized bot operators have a separate audited super-user dashboard for runtime status, diagnostics, database connectivity, loaded components, logs/audit history, maintenance controls, and guarded operational actions. `/su` is intended for authorized operators only; ordinary server managers do not automatically receive operator access. The legacy `/fylith` group provides `/fylith status` (Gateway/database health and per-server initialization marker), `/fylith setup` (manager/admin-only, records initialization without changing channels or roles), and `/fylith operator-check` (reports only whether the caller is in the configured operator list). Use `/config check` for the detailed server-readiness report.
 
+### AI assistant (optional)
+
+FyLith can host the Gemini-powered AI assistant in the **same Discord bot process**. It does not start a second Discord client and uses the existing `DISCORD_BOT_TOKEN`. Leave `GEMINI_API_KEY` empty to disable AI without affecting the core bot.
+
+Configure `GEMINI_API_KEY` and `AI_CHANNEL_ID` in the private host environment. The AI feature stores its own data in `DATA_DIR/ai.sqlite3`, with separate AI backups and private project files under `DATA_DIR/ai-workspaces`; it does not share or migrate the core staff-management database. The `/ai` command group provides personal AI character settings, server knowledge and safety settings, image generation, and private coding workspaces. Text conversations are answered in the configured AI channel; explicit mentions/replies can also trigger responses elsewhere when the AI conversation mode is enabled.
+
+Optional `TAVILY_API_KEY` enables live web search. Optional `RUNNER_GITHUB_TOKEN` enables remote Python/Gradle workspace builds through the repository's GitHub Actions workflow. Keep these credentials in the hosting provider's private environment settings, never in Git.
+
 ## Command map
 
 These are entry points, not a complete list of subcommands. Discord may hide a command when the bot's installation/integration permissions or the user's server permissions do not allow it. Some workflow panels and buttons are used alongside commands.
